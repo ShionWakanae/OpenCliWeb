@@ -75,7 +75,7 @@ class OpenCLIService:
                 "[Service] node.js check failed, please install node.js >= 20",
                 False,
             )
-            exit(1)
+            raise RuntimeError("[Service] node.js check failed, please install node.js >= 20")
         else:
             log(f"[Service] node.js version: {clean_version(r.stdout)}")
 
@@ -87,7 +87,7 @@ class OpenCLIService:
                 "[Service] opencli check failed, please 'npm install -g @jackwener/opencli'",
                 False,
             )
-            exit(1)
+            raise RuntimeError("[Service] opencli check failed, please 'npm install -g @jackwener/opencli'")
 
         # 记录是否连接profile
         check_profile_connect = False
@@ -113,14 +113,14 @@ class OpenCLIService:
                     "[Service] opencli doctor failed, please check!",
                     False,
                 )
-                exit(1)
+                raise RuntimeError("[Service] opencli doctor failed, please check!")
 
             if evaluation is None:
                 log(
                     "[Service] opencli doctor output could not be parsed, please check!",
                     False,
                 )
-                exit(1)
+                raise RuntimeError("[Service] opencli doctor output could not be parsed, please check!")
 
             # 三项检查：Daemon / Extension / Connectivity
             self._log_doctor_evaluation(evaluation)
@@ -165,7 +165,9 @@ class OpenCLIService:
             )
             if evaluation is not None:
                 log(self._format_doctor_summary(evaluation), False)
-            exit(1)
+            raise RuntimeError(
+                "[Service] opencli doctor validation failed: " + failed
+            )
 
         log("[Service] opencli doctor passed")
 
@@ -423,5 +425,19 @@ class OpenCLIService:
             }
 
 
-service = OpenCLIService()
+class _LazyService:
+    """首次访问时才创建真实服务，避免 import 模块就执行 doctor 校验 / 退出进程。"""
+
+    _instance = None
+
+    def _ensure(self):
+        if _LazyService._instance is None:
+            _LazyService._instance = OpenCLIService()
+        return _LazyService._instance
+
+    def __getattr__(self, name):
+        return getattr(self._ensure(), name)
+
+
+service = _LazyService()
 

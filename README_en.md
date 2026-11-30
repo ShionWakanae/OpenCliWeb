@@ -92,8 +92,11 @@ The WebUI interface is inherited from the author's other project, [Llamarkdown](
 
 ## Requirements
 
+> ⚠️ **Windows only**. Command execution relies on Windows `cmd.exe` and does not work on macOS / Linux.
+
 | Dependency | Requirement | Notes |
 | --- | --- | --- |
+| Operating system | Windows | Commands are hardcoded as `cmd /c`; other systems are unsupported |
 | Node.js | ≥ 21.0.0 (or Bun ≥ 1.0) | Required by OpenCLI; the project only verifies that the `node` command is available |
 | Python | 3.10 (the version the author has verified) | 3.11 and above are untested |
 | Chrome / Chromium | A recent version | Must be logged into the target sites, with the OpenCLI Browser Bridge extension installed |
@@ -134,11 +137,7 @@ pip install -r requirements.txt
 copy .env_sample .env      # Windows
 ```
 
-```bash
-cp .env_sample .env        # macOS / Linux
-```
-
-Edit `.env` and fill in at least `STORAGE_SECRET`, `LLM_API_BASE`, `LLM_API_KEY` and `LLM_MODEL` — startup fails immediately if any of them is missing. Also set `WEBUI_USERNAME` / `WEBUI_PASSWORD`, otherwise you cannot log in to the WebUI. See [Configuration](#configuration) for details.
+Edit `.env` and fill in at least `STORAGE_SECRET`, `LLM_API_BASE`, `LLM_API_KEY` and `LLM_MODEL` — startup fails immediately if any of them is missing. `HOST` defaults to `127.0.0.1`, so `WEBUI_USERNAME` / `WEBUI_PASSWORD` may be left empty for local-only access; they are required if you bind to a non-loopback address. See [Configuration](#configuration) for details.
 
 ### 4. Run it
 
@@ -247,9 +246,9 @@ Configure everything in `.env`; see [`.env_sample`](.env_sample) for a complete 
 | `LLM_API_BASE` | ✅ | — | OpenAI-compatible API base URL, e.g. `https://api.openai.com/v1` or a local `http://127.0.0.1:8080/v1` |
 | `LLM_API_KEY` | ✅ | — | API key |
 | `LLM_MODEL` | ✅ | — | Model name, e.g. `gpt-4.1-mini`; must support function calling |
-| `WEBUI_USERNAME` | recommended | — | WebUI login username; the UI is unreachable without it |
-| `WEBUI_PASSWORD` | recommended | — | WebUI login password |
-| `HOST` | | `0.0.0.0` | WebUI bind address; `.env_sample` ships `127.0.0.1` (localhost only) |
+| `WEBUI_USERNAME` | conditional | — | WebUI login username; may be empty for localhost-only binding |
+| `WEBUI_PASSWORD` | conditional | — | WebUI login password; same as above |
+| `HOST` | | `127.0.0.1` | WebUI bind address; `WEBUI_USERNAME` / `WEBUI_PASSWORD` are required for non-loopback binding |
 | `PORT` | | `7860` | WebUI port |
 | `LANGUAGE` | | `简体中文` | Language used for answers — set `English` for English output |
 
@@ -306,7 +305,7 @@ On the first run, a one-line purpose description is generated for every site (th
 Delete `data/sites_metadata.json` and restart — it is rebuilt automatically. You can also edit the `desc` field by hand.
 
 **The WebUI says "wrong username or password"**
-Make sure `WEBUI_USERNAME` and `WEBUI_PASSWORD` are set in `.env` (the code has no defaults for them, so they default to `None`).
+If `HOST` is not `127.0.0.1` / `localhost` / `::1`, you must set `WEBUI_USERNAME` and `WEBUI_PASSWORD` in `.env` and enter them at login. For localhost-only binding they can be left empty.
 
 **The port is already in use**
 Change `PORT` in `.env`.

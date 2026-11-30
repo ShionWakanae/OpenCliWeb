@@ -92,8 +92,11 @@ WebUI 沿用了作者的另一个项目 [Llamarkdown](https://github.com/ShionWa
 
 ## 环境要求
 
+> ⚠️ **仅支持 Windows**。命令执行依赖 Windows 的 `cmd.exe`，macOS / Linux 下无法运行。
+
 | 依赖 | 要求 | 说明 |
 | --- | --- | --- |
+| 操作系统 | Windows | 命令执行硬编码 `cmd /c`，其他系统不可用 |
 | Node.js | ≥ 21.0.0（或 Bun ≥ 1.0） | OpenCLI 的运行前提；项目启动时只校验 `node` 命令是否可用 |
 | Python | 3.10（作者验证过的版本） | 3.11 及以上尚未测试 |
 | Chrome / Chromium | 较新版本 | 需要登录目标网站，并安装 OpenCLI 的 Browser Bridge 扩展 |
@@ -134,11 +137,7 @@ pip install -r requirements.txt
 copy .env_sample .env      # Windows
 ```
 
-```bash
-cp .env_sample .env        # macOS / Linux
-```
-
-编辑 `.env`，至少填写 `STORAGE_SECRET`、`LLM_API_BASE`、`LLM_API_KEY`、`LLM_MODEL` 四项 —— 缺任意一项都会在启动时直接报错退出。建议同时设置 `WEBUI_USERNAME` / `WEBUI_PASSWORD`，否则无法登录 WebUI。完整说明见[配置项](#配置项)。
+编辑 `.env`，至少填写 `STORAGE_SECRET`、`LLM_API_BASE`、`LLM_API_KEY`、`LLM_MODEL` 四项 —— 缺任意一项都会在启动时直接报错退出。默认仅监听 `127.0.0.1`，此时 `WEBUI_USERNAME` / `WEBUI_PASSWORD` 可留空直接登录；若需监听非本机地址，则这两项必填。完整说明见[配置项](#配置项)。
 
 ### 4. 启动
 
@@ -245,9 +244,9 @@ python .\src\open_cli.py "你的问题" [--Think] [--Verbose]
 | `LLM_API_BASE` | ✅ | — | OpenAI 兼容 API 地址，如 `https://api.openai.com/v1` 或本地 `http://127.0.0.1:8080/v1` |
 | `LLM_API_KEY` | ✅ | — | API 密钥 |
 | `LLM_MODEL` | ✅ | — | 模型名，如 `gpt-4.1-mini`；需支持 function calling |
-| `WEBUI_USERNAME` | 建议 | — | WebUI 登录用户名；未设置时无法登录 |
-| `WEBUI_PASSWORD` | 建议 | — | WebUI 登录密码 |
-| `HOST` | | `0.0.0.0` | WebUI 监听地址；`.env_sample` 中为 `127.0.0.1`（仅本机可访问） |
+| `WEBUI_USERNAME` | 条件必填 | — | WebUI 登录用户名；仅监听本机时可留空 |
+| `WEBUI_PASSWORD` | 条件必填 | — | WebUI 登录密码；同上 |
+| `HOST` | | `127.0.0.1` | WebUI 监听地址；设为非本机地址时 `WEBUI_USERNAME` / `WEBUI_PASSWORD` 必填 |
 | `PORT` | | `7860` | WebUI 端口 |
 | `LANGUAGE` | | `简体中文` | 回答所用语言，英文使用填 `English` |
 
@@ -304,7 +303,7 @@ OpenCLI 未安装，执行 `npm install -g @jackwener/opencli`，再用 `opencli
 删除 `data/sites_metadata.json` 后重启即可自动重建；也可以直接编辑其中的 `desc` 字段。
 
 **WebUI 提示「用户名或密码错误」**
-确认 `.env` 中已设置 `WEBUI_USERNAME` 与 `WEBUI_PASSWORD`（代码中这两项没有默认值，缺省为 `None`）。
+若 `HOST` 不是 `127.0.0.1` / `localhost` / `::1`，必须在 `.env` 中设置 `WEBUI_USERNAME` 与 `WEBUI_PASSWORD` 并输入对应值；仅监听本机时可留空直接登录。
 
 **端口被占用**
 修改 `.env` 中的 `PORT`。
