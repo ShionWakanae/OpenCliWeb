@@ -1,4 +1,6 @@
 import datetime
+import html
+import re
 import traceback
 import markdown
 import json
@@ -13,6 +15,9 @@ from utils.charstrings import display_width, truncate_by_width_approx
 
 
 log = logger.log
+
+# 以文件位置推导项目根，避免依赖启动时的当前工作目录
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def get_speed_str(total_ms: float) -> str:
@@ -45,14 +50,47 @@ def logout():
     ui.navigate.to("/login")
 
 
-app.add_static_files("/static/js", "./src/ui/js")
-app.add_static_files("/static/css", "./src/ui/css")
-app.add_static_files("/static/images", "./res")
+app.add_static_files("/static/js", str(PROJECT_ROOT / "src/ui/js"))
+app.add_static_files("/static/css", str(PROJECT_ROOT / "src/ui/css"))
+app.add_static_files("/static/images", str(PROJECT_ROOT / "res"))
+
+
+# 已渲染 HTML 的轻量消毒：拦截危险协议与事件属性，其余标签放行
+_UNSAFE_URL_RE = re.compile(
+    r'(?<![\w-])(?P<attr>href|src)\s*=\s*(?P<q>["\'])(?P<url>.*?)(?P=q)',
+    re.IGNORECASE | re.DOTALL,
+)
+_EVENT_ATTR_RE = re.compile(
+    r'\s+on[a-z]+\s*=\s*(["\']).*?\1',
+    re.IGNORECASE | re.DOTALL,
+)
+# 旧历史里可能已存下未转义的危险标签，回放时一并移除
+_UNSAFE_TAG_RE = re.compile(
+    r'<\s*/?\s*(?:script|iframe|object|embed|link|meta|base|form)\b[^>]*>',
+    re.IGNORECASE,
+)
+
+
+def _sanitize_rendered_html(rendered_html: str) -> str:
+    """对渲染后的 HTML 消毒，仅拦截 XSS 向量，保留 Markdown 生成的标签。"""
+    text = rendered_html or ""
+
+    def replace_url(match):
+        url = match.group("url")
+        if re.match(r"^\s*(?:javascript|vbscript|data)\s*:", url, re.IGNORECASE):
+            return f'{match.group("attr")}={match.group("q")}#{match.group("q")}'
+        return match.group(0)
+
+    text = _UNSAFE_URL_RE.sub(replace_url, text)
+    text = _EVENT_ATTR_RE.sub("", text)
+    return _UNSAFE_TAG_RE.sub("", text)
 
 
 def render_markdown_html(md_str: str, class_name: str = "final-markdown") -> str:
+    # 先转义原始输入，阻止站点数据 / LLM 输出里的原始 HTML 标签注入
+    escaped = html.escape(md_str or "", quote=False)
     rendered_html = markdown.markdown(
-        md_str,
+        escaped,
         extensions=[
             "fenced_code",
             "tables",
@@ -62,6 +100,8 @@ def render_markdown_html(md_str: str, class_name: str = "final-markdown") -> str
             "pymdownx.mark",
         ],
     )
+    # 再对渲染结果消毒：Markdown 自身生成的 javascript:/data: 链接不会被转义挡住
+    rendered_html = _sanitize_rendered_html(rendered_html)
     return f"""
             <div class="{class_name}">
                 {rendered_html}
@@ -157,7 +197,7 @@ def main():
 
     def load_sites_data():
         """从JSON文件加载站点数据"""
-        json_path = Path("./data/sites_metadata.json")
+        json_path = PROJECT_ROOT / "data/sites_metadata.json"
         if not json_path.exists():
             return None
         try:
@@ -492,10 +532,12 @@ def main():
                                     with ui.expansion("执行过程").style(
                                         "width: 100%; max-width: 100%; overflow-x: auto;"
                                     ):
-                                        ui.html(item.get("trace", "")).style(
-                                            "width: 100%;"
-                                        )
-                                    ui.html(item.get("answer", "")).props(
+                                        ui.html(
+                                            _sanitize_rendered_html(item.get("trace", ""))
+                                        ).style("width: 100%;")
+                                    ui.html(
+                                        _sanitize_rendered_html(item.get("answer", ""))
+                                    ).props(
                                         f"id=assistant-msg{message_id}"
                                     ).style("width: 100%;")
                                     context.client.run_javascript(f"""
@@ -577,6 +619,13 @@ def main():
                 message=None,
                 client=None,
             ):
+                # 提前初始化：异常若发生在 UI 创建前，except/finally 仍需可用
+                assistant_stage_spinner = None
+                assistant_answer_spinner = None
+                trace_message_ui = None
+                assistant_message = None
+                assistant_message_content = ""
+                trace_message_content = ""
                 try:
                     if client is None:
                         client = context.client
@@ -848,7 +897,9 @@ def main():
                     if assistant_stage_spinner:
                         assistant_stage_spinner.set_visibility(False)
                     trace_code_end = (
-                        "```" if trace_message_content[-1] == "\n" else "\n```"
+                        "```"
+                        if trace_message_content and trace_message_content[-1] == "\n"
+                        else "\n```"
                     )
                     trace_message_ui.content = render_markdown_html(
                         f"```markdown\n{trace_message_content}{trace_code_end}"
@@ -937,7 +988,8 @@ def main():
                     if assistant_answer_spinner:
                         assistant_answer_spinner.set_visibility(False)
                         assistant_answer_spinner.update()
-                    auto_scroll_chat(client)
+                    if client is not None:
+                        auto_scroll_chat(client)
                     send_button.enable()
                     send_button.props(remove="loading")
                     clear_menu_item.enable()
@@ -964,6 +1016,16 @@ def login():
         return
 
     def try_login():
+        # 非本机监听时禁止空凭据登录，避免认证被空表单绕过
+        if not settings.local_only and not (
+            username.value and password.value
+        ):
+            ui.notify(
+                "非本机访问必须输入 .env 中配置的用户名和密码",
+                color="negative",
+                position="center",
+            )
+            return
         if (
             username.value == settings.webui_username
             and password.value == settings.webui_password

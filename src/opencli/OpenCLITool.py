@@ -18,6 +18,28 @@ from opencli.SiteAgent import SiteAgent
 
 log = logger.log
 
+# 以文件位置推导项目根，避免依赖启动时的当前工作目录
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def _has_unsafe_cmd_metachar(cmdline: str) -> bool:
+    """检查 list2cmdline 生成的命令行是否含会被引擎二次解析的元字符。
+
+    - `& | < > ^`：仅在引号外才会被 cmd.exe 当作控制字符；
+    - `%`：即使在引号内也会展开环境变量；
+    - `\\r \\n`：会截断命令行。
+    """
+    in_quote = False
+    for ch in cmdline:
+        # cmd.exe 用 " 切换引号状态；\ 不转义引号（与 C runtime 不同）
+        if ch == '"':
+            in_quote = not in_quote
+        elif ch in ("\r", "\n", "%"):
+            return True
+        elif not in_quote and ch in ("&", "|", "<", ">", "^"):
+            return True
+    return False
+
 
 @dataclass
 class CommandResult:
@@ -47,7 +69,7 @@ class CommandResult:
 
 def get_benchmark_data():
     """获取虚拟的B站测试基准数据"""
-    test_path = Path("./data/test/bilibili_hot.yaml")
+    test_path = PROJECT_ROOT / "data/test/bilibili_hot.yaml"
     if not test_path.exists():
         return "No data, No test file!"
     try:
@@ -212,6 +234,12 @@ class OpenCLITool:
         ]
         # 与 _execute_opencli_command 保持一致：参数里带空格/特殊字符时也要可读
         full_cmd = subprocess.list2cmdline(cmd)
+        if _has_unsafe_cmd_metachar(full_cmd):
+            return CommandResult(
+                success=False,
+                command=full_cmd,
+                error="命令包含未转义的特殊字符（& | < > ^ % 等），已拒绝执行。",
+            )
 
         try:
             if self.verbose:
@@ -286,6 +314,16 @@ class OpenCLITool:
             cmd.extend(["-f", format_output])
 
         full_cmd = subprocess.list2cmdline(cmd)
+        if _has_unsafe_cmd_metachar(full_cmd):
+            return CommandResult(
+                success=False,
+                command=full_cmd,
+                stdout="",
+                stderr="",
+                data=None,
+                error="命令包含未转义的特殊字符（& | < > ^ % 等），已拒绝执行。",
+                data_format=format_output,
+            )
         if self.tools_success[f"{full_cmd} {result_trim}"] >= 1:
             return CommandResult(
                 success=False,
@@ -437,7 +475,7 @@ class OpenCLITool:
 
     # maintain sites metadata
     def _load_sites_metadata(self):
-        cache_file = Path("./data/sites_metadata.json")
+        cache_file = PROJECT_ROOT / "data/sites_metadata.json"
         # 创建目录
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         # 读取缓存
