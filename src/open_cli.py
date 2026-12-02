@@ -6,6 +6,7 @@ from rich import print
 from utils.charstrings import display_width, truncate_by_width_approx
 from services.opencli_service import service
 from utils.logger import logger
+from utils.model_capabilities import initialize as init_model_capabilities
 
 log = logger.log
 
@@ -178,5 +179,6 @@ if __name__ == "__main__":
     quest_str = args.question
     think = args.Think
     verbose = args.Verbose
+    init_model_capabilities()
     log(f"[Question] [bold bright_yellow]{quest_str}[/]", False)
     asyncio.run(main(quest_str, think, verbose))

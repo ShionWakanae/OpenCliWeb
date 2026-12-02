@@ -12,6 +12,7 @@ from services.opencli_service import service
 from utils.logger import logger
 from utils.settings import settings, version_num
 from utils.charstrings import display_width, truncate_by_width_approx
+from utils.model_capabilities import initialize as init_model_capabilities
 
 
 log = logger.log
@@ -1078,6 +1079,9 @@ async def cleanup():
 
 
 app.on_shutdown(cleanup)
+
+# 启动时探测一次 LLM 服务端上下文窗口，结果写入日志
+init_model_capabilities()
 
 # run app
 try:

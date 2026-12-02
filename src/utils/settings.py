@@ -24,6 +24,15 @@ class Settings:
             "STORAGE_SECRET"
         )  # you need this to use the storage
         self.language = os.getenv("LANGUAGE", "简体中文")
+        # 上下文窗口：启动时优先探测服务端，以下是探测失败时的回落值
+        self.llm_context_window = self._optional_int("LLM_CONTEXT_WINDOW", 65536)
+        # 其它预算量（输出预留、输入上限等）都从窗口推导，不再单独配置
+        self.llm_context_probe = os.getenv("LLM_CONTEXT_PROBE", "auto").strip().lower() not in (
+            "off",
+            "0",
+            "false",
+            "no",
+        )
 
     def _required(self, key: str):
         value = os.getenv(key)
@@ -31,6 +40,16 @@ class Settings:
             raise ValueError(f"Missing required environment variable: {key}")
 
         return value
+
+    def _optional_int(self, key: str, default: int) -> int:
+        raw = (os.getenv(key) or "").strip()
+        if not raw:
+            return default
+        try:
+            value = int(raw)
+        except ValueError:
+            return default
+        return value if value > 0 else default
 
 
 settings = Settings()
