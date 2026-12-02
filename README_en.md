@@ -251,6 +251,25 @@ Configure everything in `.env`; see [`.env_sample`](.env_sample) for a complete 
 | `HOST` | | `127.0.0.1` | WebUI bind address; `WEBUI_USERNAME` / `WEBUI_PASSWORD` are required for non-loopback binding |
 | `PORT` | | `7860` | WebUI port |
 | `LANGUAGE` | | `简体中文` | Language used for answers — set `English` for English output |
+| `LLM_CONTEXT_PROBE` | | `auto` | Probe the server context window at startup; `off` skips probing and uses the value below |
+| `LLM_CONTEXT_WINDOW` | | `65536` | Context window in tokens; used when probing fails or is disabled |
+
+At startup (both Web and CLI), the app probes the server context window once and logs the result:
+
+```
+[Context] 上下文窗口 32768 tokens（来源 /props → default_generation_settings.n_ctx）；输出上限 4096 tokens
+[Context] 未能探测上下文窗口（/v1/models: HTTP 404；/props: timeout），回落到默认窗口 65536 tokens
+```
+
+Probing covers common llama.cpp, Strata, vLLM and Ollama endpoints; hosted LLMs that expose no such metadata simply fall back without affecting startup.
+
+### Context budget
+
+Only two settings are needed: whether to probe (`LLM_CONTEXT_PROBE`) and the window size (`LLM_CONTEXT_WINDOW`). Every other budget value is derived from the window: output reserve = 1/10 of the window (clamped to 2000–5000 tokens), input budget = window − output reserve − safety margin (1/32 of the window, at least 1024). A server-reported output limit takes precedence when available.
+
+Before a tool result is added to the conversation, its projected size is estimated. Below 85% of the input budget it is included normally; between 85% and 95% the result is omitted (the model is told to narrow the query or use `--limit`); at 95% the model is asked to answer immediately from data already collected. If it keeps issuing tool calls, a forced final round kicks in after two notices. This avoids the "too large → omitted → queried again → omitted" loop.
+
+The hint explicitly says the query *did* return data that was omitted for capacity reasons, so the model does not mistake it for an empty result. Repeating the same tool with the same arguments 5 times, or reaching the 99-round cap, also produces a final answer instead of silently stopping.
 
 ## Supported Sites
 

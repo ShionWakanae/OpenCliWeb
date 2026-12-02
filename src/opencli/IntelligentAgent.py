@@ -11,6 +11,18 @@ import yaml
 from openai import AsyncOpenAI
 
 from opencli.OpenCLITool import OpenCLITool
+from utils import model_capabilities
+from utils.context_budget import (
+    FALLBACK_DONE,
+    FORCED_FINAL_HINT,
+    HARD_HINT,
+    OVERFLOW_DONE,
+    REPEAT_DONE,
+    SOFT_HINT,
+    TokenEstimator,
+    build_budget,
+    classify,
+)
 from utils.logger import logger
 from utils.settings import settings
 
@@ -33,8 +45,16 @@ class IntelligentCLIAgent:
         self.verbose = verbose
         self.opencli_tool = opencli_tool or OpenCLITool(verbose=verbose)
         self.tools = self.opencli_tool.get_tools()
+        self.budget = build_budget(model_capabilities.current())
+        self.estimator = TokenEstimator(self.tools)
+        self.max_output_tokens = self.budget.max_output_tokens
         if verbose:
             log(f"[Agent] loaded {len(self.tools)} tools")
+            log(
+                f"[Context] 输入预算 {self.budget.input_limit} tokens"
+                f"（软 {self.budget.soft_threshold} / 硬 {self.budget.hard_threshold}），"
+                f"输出上限 {self.max_output_tokens} tokens"
+            )
             for t in self.tools:
                 log(f"- {t['function']['name']}")
 
@@ -175,6 +195,10 @@ class IntelligentCLIAgent:
         extra_body = {}
         tool_stage_len = 0
         pp_stage_len = 0
+        # 上下文预算：连续硬收尾提示 >= 2 次则强制不让 LLM 再调用工具
+        final_notice = 0
+        forced_final_round = False
+        stop_loop = False
         if not self.think:
             extra_body = {
                 "chat_template_kwargs": {
@@ -199,6 +223,8 @@ class IntelligentCLIAgent:
             tool_count = 0
             pp_start = time.perf_counter()
             first_token = False
+            # 调用前快照：usage 回来时用它校准估算倍率
+            prompt_estimate = self.estimator.estimate(messages)
             stream = await self.client.chat.completions.create(
                 model=self.model,
                 messages=messages,
@@ -208,7 +234,7 @@ class IntelligentCLIAgent:
                 stream=True,
                 stream_options={"include_usage": True},
                 extra_body=extra_body,
-                max_tokens=8192,
+                max_tokens=self.max_output_tokens,
             )
 
             content = ""
@@ -222,6 +248,9 @@ class IntelligentCLIAgent:
                         pp_stage_len += time.perf_counter() - pp_start
                     # usage chunk
                     if chunk.usage:
+                        self.estimator.observe(
+                            chunk.usage.prompt_tokens, prompt_estimate
+                        )
                         yield {
                             "type": "usage",
                             "usage": chunk.usage.model_dump(),
@@ -368,6 +397,29 @@ class IntelligentCLIAgent:
                 all_ok = True
                 break
 
+            # 强制收尾轮：LLM 仍坚持调用工具，只能取它本轮的文本作答
+            if forced_final_round:
+                yield {
+                    "type": "done",
+                    "text": content.strip() or FALLBACK_DONE,
+                }
+                all_ok = True
+                break
+
+            # 已经两次告知「上下文即将耗尽」仍不止：丢弃本轮 assistant(tool_calls)，
+            # 补一条 user 消息，让下一轮明确按已获取信息作答。
+            if final_notice >= 2:
+                messages.append({"role": "user", "content": FORCED_FINAL_HINT})
+                forced_final_round = True
+                if self.verbose:
+                    yield {
+                        "type": "trace",
+                        "stage": "上下文",
+                        "message": "上下文即将耗尽且模型仍要求工具调用，已强制收尾",
+                        "timing": 0,
+                    }
+                continue
+
             # assistant（只追加一次）
             messages.append(
                 {
@@ -413,14 +465,20 @@ class IntelligentCLIAgent:
                 full_name = name + json.dumps(args, sort_keys=True)
                 self.opencli_tool.tools_called[full_name] += 1
                 if self.opencli_tool.tools_called[full_name] >= 5:
-                    print("same tool and args over 3 times !!!")
+                    print("same tool and args over 5 times !!!")
                     yield {
                         "type": "trace",
                         "stage": "异常",
-                        "message": "工具调用循环溢出！完全同样工具和参数调用次数超过3次。",
+                        "message": "工具调用循环溢出！完全同样工具和参数调用次数超过5次。",
                         "timing": 0,
                     }
-                    return
+                    yield {
+                        "type": "done",
+                        "text": REPEAT_DONE,
+                    }
+                    all_ok = True
+                    stop_loop = True
+                    break
 
                 try:
                     result = await asyncio.to_thread(
@@ -438,23 +496,55 @@ class IntelligentCLIAgent:
                     result, allow_unicode=True, default_flow_style=False
                 )
 
+                # 事前拦截：把结果加入 messages 前先估算总量，决定保留还是替换成提示语。
+                # tool 消息必须保留（配对 tool_call_id），只替换 content。
+                tool_message = {
+                    "role": "tool",
+                    "tool_call_id": tc["id"],
+                    "content": text,
+                }
+                projected = self.estimator.estimate(messages + [tool_message])
+                level = classify(self.budget, projected)
+                if level == "hard":
+                    tool_message["content"] = HARD_HINT
+                    final_notice += 1
+                    if self.verbose:
+                        yield {
+                            "type": "trace",
+                            "stage": "上下文",
+                            "message": (
+                                f"上下文接近上限（估算 {projected}/{self.budget.input_limit}），"
+                                "本轮结果未纳入，要求模型收尾"
+                            ),
+                            "timing": 0,
+                        }
+                elif level == "soft":
+                    tool_message["content"] = SOFT_HINT
+                    if self.verbose:
+                        yield {
+                            "type": "trace",
+                            "stage": "上下文",
+                            "message": (
+                                f"上下文偏紧（估算 {projected}/{self.budget.input_limit}），"
+                                "本轮结果未纳入，提示缩小查询"
+                            ),
+                            "timing": 0,
+                        }
+
                 yield {
                     "type": "tool",
                     "stage": "←",
                     "tool_name": f"({loop_count}.{tool_count}) {name}",
                     "message": name,
                     "kwargs": args,
-                    "text_len": len(text),
-                    "text_content": text,
+                    "text_len": len(tool_message["content"]),
+                    "text_content": tool_message["content"],
                 }
 
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": text,
-                    }
-                )
+                messages.append(tool_message)
+
+            if stop_loop:
+                break
             tool_stage_len += time.perf_counter() - tool_start
 
         total_end = time.perf_counter()
@@ -476,6 +566,10 @@ class IntelligentCLIAgent:
                 "stage": "异常",
                 "message": "工具调用循环溢出！在最终结果生成前，工具调用次数过多。",
                 "timing": 0,
+            }
+            yield {
+                "type": "done",
+                "text": OVERFLOW_DONE,
             }
         #     return
 
