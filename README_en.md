@@ -254,12 +254,15 @@ Configure everything in `.env`; see [`.env_sample`](.env_sample) for a complete 
 | `LLM_CONTEXT_PROBE` | | `auto` | Probe the server context window at startup; `off` skips probing and uses the value below |
 | `LLM_CONTEXT_WINDOW` | | `65536` | Context window in tokens; used when probing fails or is disabled |
 
-At startup (both Web and CLI), the app probes the server context window once and logs the result:
+At startup (both Web and CLI), the app probes the server context window once and caches it. It is logged together with the LLM endpoint on a single line:
 
 ```
-[Context] 上下文窗口 32768 tokens（来源 /props → default_generation_settings.n_ctx）；输出上限 4096 tokens
-[Context] 未能探测上下文窗口（/v1/models: HTTP 404；/props: timeout），回落到默认窗口 65536 tokens
+[Service] LLM: http://127.0.0.1:8080/v1 | ctx 32768 (probed:/props)
+[Service] LLM: http://127.0.0.1:8080/v1 | ctx 65536 (fallback)
+[Service] LLM: http://127.0.0.1:8080/v1 | ctx 9500 (configured)
 ```
+
+The tag is `probed:/xxx` with the source endpoint on success, `fallback` when probing fails and the configured value is used, or `configured` when probing is disabled.
 
 Probing covers common llama.cpp, Strata, vLLM and Ollama endpoints; hosted LLMs that expose no such metadata simply fall back without affecting startup.
 

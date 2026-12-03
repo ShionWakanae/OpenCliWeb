@@ -50,6 +50,15 @@ class ModelCapabilities:
     note: str = ""
     errors: list = field(default_factory=list)
 
+    def context_tag(self) -> str:
+        """简短英文来源标记，供 provider 日志行使用。"""
+        if self.source.startswith("/"):
+            endpoint = self.source.split(" →", 1)[0]
+            return f"probed:{endpoint}"
+        if "禁用" in self.source:
+            return "configured"
+        return "fallback"
+
 
 def _origin(base_url: str) -> str:
     """从 OpenAI 兼容的 base_url 推出服务端根地址。"""
@@ -275,27 +284,15 @@ _capabilities: Optional[ModelCapabilities] = None
 
 
 def initialize() -> ModelCapabilities:
-    """各入口启动时调用一次：探测并把结果写进日志。"""
+    """各入口启动时调用一次：探测并缓存结果，日志由 provider 行统一输出。"""
     global _capabilities
-    caps = probe(
+    _capabilities = probe(
         settings.llm_api_base,
         settings.llm_api_key,
         settings.llm_model,
         probe_enabled=settings.llm_context_probe,
     )
-    _capabilities = caps
-
-    if caps.source.startswith("配置"):
-        if not settings.llm_context_probe:
-            log(f"[Context] 已禁用上下文探测，使用配置窗口 {caps.window} tokens")
-        else:
-            detail = "；".join(caps.errors) or "未知原因"
-            log(f"[Context] 未能探测上下文窗口（{detail}），回落到默认窗口 {caps.window} tokens")
-    else:
-        cap_text = f"；输出上限 {caps.output_cap} tokens" if caps.output_cap else ""
-        note_text = f"（{caps.note}）" if caps.note else ""
-        log(f"[Context] 上下文窗口 {caps.window} tokens（来源 {caps.source}）{note_text}{cap_text}")
-    return caps
+    return _capabilities
 
 
 def current() -> ModelCapabilities:

@@ -252,12 +252,15 @@ python .\src\open_cli.py "你的问题" [--Think] [--Verbose]
 | `LLM_CONTEXT_PROBE` | | `auto` | 启动时是否探测服务端上下文窗口；`off` 表示不探测直接用下面的值 |
 | `LLM_CONTEXT_WINDOW` | | `65536` | 窗口大小（tokens）；探测失败或关闭探测时使用 |
 
-程序启动时（Web 与命令行均是）会探测一次服务端上下文窗口并把结果写入日志，例如：
+程序启动时（Web 与命令行均是）会探测一次服务端上下文窗口并缓存，随后与 LLM 地址一起输出在同一行日志中，例如：
 
 ```
-[Context] 上下文窗口 32768 tokens（来源 /props → default_generation_settings.n_ctx）；输出上限 4096 tokens
-[Context] 未能探测上下文窗口（/v1/models: HTTP 404；/props: timeout），回落到默认窗口 65536 tokens
+[Service] LLM: http://127.0.0.1:8080/v1 | ctx 32768 (probed:/props)
+[Service] LLM: http://127.0.0.1:8080/v1 | ctx 65536 (fallback)
+[Service] LLM: http://127.0.0.1:8080/v1 | ctx 9500 (configured)
 ```
+
+括号中 `probed:/xxx` 表示探测成功及来源端点，`fallback` 表示探测失败后使用配置值，`configured` 表示关闭了探测。
 
 探测支持 llama.cpp、Strata、vLLM 与 Ollama 的常见接口；在线 LLM 探测不到时按回落值处理，不影响启动。
 
