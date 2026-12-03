@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 import unittest
@@ -124,21 +125,7 @@ class ModelCapabilitiesTests(unittest.TestCase):
         probe("http://127.0.0.1:8080/v1/", "k", "test-model", fetcher=fetch)
         self.assertEqual(seen[0], self.models_url)
 
-    def test_initialize_logs_fallback(self):
-        fallback = ModelCapabilities(
-            window=65536,
-            source="配置默认值",
-            errors=["/v1/models: HTTP 404", "/props: timeout"],
-        )
-        with patch.object(mc, "probe", return_value=fallback):
-            with patch.object(mc, "log") as mock_log:
-                caps = mc.initialize()
-        self.assertEqual(caps.window, 65536)
-        message = mock_log.call_args.args[0]
-        self.assertIn("回落", message)
-        self.assertIn("HTTP 404", message)
-
-    def test_initialize_logs_success(self):
+    def test_initialize_caches_without_logging(self):
         found = ModelCapabilities(
             window=32768,
             source="/props → default_generation_settings.n_ctx",
@@ -146,10 +133,48 @@ class ModelCapabilitiesTests(unittest.TestCase):
         )
         with patch.object(mc, "probe", return_value=found):
             with patch.object(mc, "log") as mock_log:
-                mc.initialize()
+                caps = mc.initialize()
+        self.assertIs(caps, found)
+        mock_log.assert_not_called()
+
+    def test_context_tag(self):
+        self.assertEqual(
+            ModelCapabilities(1, source="/props → n_ctx").context_tag(),
+            "probed:/props",
+        )
+        self.assertEqual(
+            ModelCapabilities(1, source="/v1/models → max_model_len").context_tag(),
+            "probed:/v1/models",
+        )
+        self.assertEqual(
+            ModelCapabilities(1, source="配置（探测已禁用）").context_tag(),
+            "configured",
+        )
+        self.assertEqual(
+            ModelCapabilities(1, source="配置默认值").context_tag(),
+            "fallback",
+        )
+
+    def test_provider_log_line_contains_context(self):
+        from services import opencli_service as svc
+
+        class StopAgent(Exception):
+            pass
+
+        caps = ModelCapabilities(window=9500, source="配置（探测已禁用）")
+        with patch.object(svc.model_capabilities, "current", return_value=caps):
+            with patch.object(svc, "log") as mock_log:
+                # 日志在 create_agent 之前，抛异常终止生成器以跳过后续真实调用
+                with patch.object(svc, "create_agent", side_effect=StopAgent):
+                    async def consume():
+                        async for _ in svc.service.stream_answer("q"):
+                            pass
+
+                    with self.assertRaises(StopAgent):
+                        asyncio.run(consume())
         message = mock_log.call_args.args[0]
-        self.assertIn("32768 tokens", message)
-        self.assertIn("输出上限 4096 tokens", message)
+        self.assertIn("[Service] LLM:", message)
+        self.assertIn("ctx 9500 (configured)", message)
 
     def test_current_probes_once_per_process(self):
         caps = ModelCapabilities(window=16384, source="/props → n_ctx")

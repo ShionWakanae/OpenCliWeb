@@ -14,6 +14,7 @@ from utils.version_text import clean_version, format_versions
 from opencli.IntelligentAgent import IntelligentCLIAgent
 from opencli.OpenCLITool import OpenCLITool
 from utils.logger import logger
+from utils import model_capabilities
 
 log = logger.log
 
@@ -333,7 +334,12 @@ class OpenCLIService:
 
         # def on_execute(event):
         #     events.append(event)
-        log(f"[Service] LLM provider: {settings.llm_api_base}", False)
+        caps = model_capabilities.current()
+        log(
+            f"[Service] LLM: {settings.llm_api_base} | "
+            f"ctx {caps.window} ({caps.context_tag()})",
+            False,
+        )
         agent = create_agent(
             base_url=settings.llm_api_base,
             api_key=settings.llm_api_key,

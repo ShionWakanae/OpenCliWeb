@@ -254,12 +254,15 @@ Configure everything in `.env`; see [`.env_sample`](.env_sample) for a complete 
 | `LLM_CONTEXT_PROBE` | | `auto` | Probe the server context window at startup; `off` skips probing and uses the value below |
 | `LLM_CONTEXT_WINDOW` | | `65536` | Context window in tokens; used when probing fails or is disabled |
 
-At startup (both Web and CLI), the app probes the server context window once and logs the result:
+At startup (both Web and CLI), the app probes the server context window once and caches it. It is logged together with the LLM endpoint on a single line:
 
 ```
-[Context] 上下文窗口 32768 tokens（来源 /props → default_generation_settings.n_ctx）；输出上限 4096 tokens
-[Context] 未能探测上下文窗口（/v1/models: HTTP 404；/props: timeout），回落到默认窗口 65536 tokens
+[Service] LLM: http://127.0.0.1:8080/v1 | ctx 32768 (probed:/props)
+[Service] LLM: http://127.0.0.1:8080/v1 | ctx 65536 (fallback)
+[Service] LLM: http://127.0.0.1:8080/v1 | ctx 9500 (configured)
 ```
+
+The tag is `probed:/xxx` with the source endpoint on success, `fallback` when probing fails and the configured value is used, or `configured` when probing is disabled.
 
 Probing covers common llama.cpp, Strata, vLLM and Ollama endpoints; hosted LLMs that expose no such metadata simply fall back without affecting startup.
 
@@ -267,7 +270,7 @@ Probing covers common llama.cpp, Strata, vLLM and Ollama endpoints; hosted LLMs 
 
 Only two settings are needed: whether to probe (`LLM_CONTEXT_PROBE`) and the window size (`LLM_CONTEXT_WINDOW`). Every other budget value is derived from the window: output reserve = 1/10 of the window (clamped to 2000–5000 tokens), input budget = window − output reserve − safety margin (1/32 of the window, at least 1024). A server-reported output limit takes precedence when available.
 
-Before a tool result is added to the conversation, its projected size is estimated. Below 85% of the input budget it is included normally; between 85% and 95% the result is omitted (the model is told to narrow the query or use `--limit`); at 95% the model is asked to answer immediately from data already collected. If it keeps issuing tool calls, a forced final round kicks in after two notices. This avoids the "too large → omitted → queried again → omitted" loop.
+Before a tool result is added to the conversation, its projected size is estimated. Below 95% of the input budget it is included normally — there is no intermediate warning tier. At 95% the result is omitted, and the hint depends on the size of that single result: if it exceeds 2500 characters the model is told to narrow the query or use `--limit` (which genuinely helps here); otherwise it is asked to answer immediately from data already collected (the conversation itself is full, so narrowing one query would not help). Both hints share one counter; after two notices, further tool calls force a final round.
 
 The hint explicitly says the query *did* return data that was omitted for capacity reasons, so the model does not mistake it for an empty result. Repeating the same tool with the same arguments 5 times, or reaching the 99-round cap, also produces a final answer instead of silently stopping.
 

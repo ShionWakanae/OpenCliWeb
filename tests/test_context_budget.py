@@ -16,12 +16,13 @@ os.environ.setdefault("LLM_MODEL", "test-model")
 from utils import context_budget as cb
 from utils.context_budget import (
     HARD_HINT,
-    SOFT_HINT,
+    OVERSIZE_CHARS,
+    OVERSIZE_HINT,
     Budget,
     TokenEstimator,
     build_budget,
-    classify,
     derive_reserve,
+    is_over_budget,
 )
 
 
@@ -42,7 +43,6 @@ class BudgetTests(unittest.TestCase):
         budget = build_budget(FakeCaps(65536))
         self.assertEqual(budget.input_limit, 65536 - 5000 - 2048)
         self.assertEqual(budget.max_output_tokens, 5000)
-        self.assertEqual(budget.soft_threshold, int(58488 * 0.85))
         self.assertEqual(budget.hard_threshold, int(58488 * 0.95))
 
     def test_output_cap_from_server(self):
@@ -66,19 +66,17 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(budget.window, 65536)
         self.assertEqual(budget.input_limit, 65536 - 5000 - 2048)
 
-    def test_classify_boundaries(self):
+    def test_is_over_budget_boundary(self):
         budget = Budget(
             window=65536,
             output_cap=4096,
             input_limit=10000,
-            soft_threshold=8500,
             hard_threshold=9500,
             max_output_tokens=4096,
         )
-        self.assertEqual(classify(budget, 8499), "ok")
-        self.assertEqual(classify(budget, 8500), "soft")
-        self.assertEqual(classify(budget, 9499), "soft")
-        self.assertEqual(classify(budget, 9500), "hard")
+        self.assertFalse(is_over_budget(budget, 9499))
+        self.assertTrue(is_over_budget(budget, 9500))
+        self.assertTrue(is_over_budget(budget, 99999))
 
 
 class EstimatorTests(unittest.TestCase):
@@ -120,9 +118,11 @@ class EstimatorTests(unittest.TestCase):
         self.assertGreaterEqual(est2.ratio, 0.5)
 
     def test_hints_are_distinct(self):
-        self.assertIn("不是", SOFT_HINT)
+        self.assertEqual(OVERSIZE_CHARS, 2500)
+        self.assertIn("不是", OVERSIZE_HINT)
+        self.assertIn("--limit", OVERSIZE_HINT)
         self.assertIn("不要再调用", HARD_HINT)
-        self.assertNotEqual(SOFT_HINT, HARD_HINT)
+        self.assertNotEqual(OVERSIZE_HINT, HARD_HINT)
 
 
 class AgentBudgetTests(unittest.TestCase):
@@ -148,8 +148,8 @@ class AgentBudgetTests(unittest.TestCase):
         self.assertEqual(agent.max_output_tokens, 4096)
         self.assertEqual(agent.budget.input_limit, 65536 - 4096 - 2048)
 
-    def test_tool_result_replaced_when_hard(self):
-        agent = self._make_agent()
+    def _run_with_toolcall(self, agent, tool_result):
+        """让 LLM 每轮都发起同一个 toolcall，返回 agent._run 的全部事件。"""
         agent.estimator = MagicMock()
         agent.estimator.estimate.return_value = 99999
         agent.estimator.observe.return_value = None
@@ -176,13 +176,17 @@ class AgentBudgetTests(unittest.TestCase):
         async def fake_stream(**kwargs):
             yield Chunk()
 
-        agent.client.chat.completions.create = AsyncMock(return_value=fake_stream())
-        agent.opencli_tool.execute.return_value = {"data": "x" * 100}
+        agent.client.chat.completions.create = AsyncMock(side_effect=lambda **kw: fake_stream())
+        agent.opencli_tool.execute.return_value = tool_result
 
         async def collect():
             return [event async for event in agent._run("test")]
 
-        events = asyncio.run(collect())
+        return asyncio.run(collect())
+
+    def test_small_result_gets_hard_hint(self):
+        agent = self._make_agent()
+        events = self._run_with_toolcall(agent, {"data": "x" * 100})
 
         contents = [
             e["text_content"]
@@ -191,6 +195,31 @@ class AgentBudgetTests(unittest.TestCase):
         ]
         self.assertTrue(contents)
         self.assertEqual(contents[0], HARD_HINT)
+
+    def test_oversize_result_gets_oversize_hint(self):
+        agent = self._make_agent()
+        events = self._run_with_toolcall(agent, {"data": "x" * 3000})
+
+        contents = [
+            e["text_content"]
+            for e in events
+            if e["type"] == "tool" and e["stage"] == "←"
+        ]
+        self.assertTrue(contents)
+        self.assertEqual(contents[0], OVERSIZE_HINT)
+
+    def test_oversize_and_hard_share_notice_counter(self):
+        """两种提示共用 final_notice：两次后强制收尾，不再有 tool ← 事件。"""
+        agent = self._make_agent()
+        events = self._run_with_toolcall(agent, {"data": "x" * 3000})
+
+        tool_results = [e for e in events if e["type"] == "tool" and e["stage"] == "←"]
+        done_events = [e for e in events if e["type"] == "done"]
+
+        self.assertEqual(len(tool_results), 2)  # 第 3 轮已强制收尾，不再到 tool 阶段
+        self.assertTrue(all(e["text_content"] == OVERSIZE_HINT for e in tool_results))
+        self.assertTrue(done_events)
+        self.assertIn("已获取的全部数据", done_events[-1]["text"])
 
 
 if __name__ == "__main__":
