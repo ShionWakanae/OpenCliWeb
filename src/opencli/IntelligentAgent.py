@@ -17,11 +17,12 @@ from utils.context_budget import (
     FORCED_FINAL_HINT,
     HARD_HINT,
     OVERFLOW_DONE,
+    OVERSIZE_CHARS,
+    OVERSIZE_HINT,
     REPEAT_DONE,
-    SOFT_HINT,
     TokenEstimator,
     build_budget,
-    classify,
+    is_over_budget,
 )
 from utils.logger import logger
 from utils.settings import settings
@@ -52,7 +53,7 @@ class IntelligentCLIAgent:
             log(f"[Agent] loaded {len(self.tools)} tools")
             log(
                 f"[Context] 输入预算 {self.budget.input_limit} tokens"
-                f"（软 {self.budget.soft_threshold} / 硬 {self.budget.hard_threshold}），"
+                f"（硬阈值 {self.budget.hard_threshold}），"
                 f"输出上限 {self.max_output_tokens} tokens"
             )
             for t in self.tools:
@@ -496,7 +497,7 @@ class IntelligentCLIAgent:
                     result, allow_unicode=True, default_flow_style=False
                 )
 
-                # 事前拦截：把结果加入 messages 前先估算总量，决定保留还是替换成提示语。
+                # 事前拦截：只有总量达到硬阈值才替换 content。
                 # tool 消息必须保留（配对 tool_call_id），只替换 content。
                 tool_message = {
                     "role": "tool",
@@ -504,29 +505,23 @@ class IntelligentCLIAgent:
                     "content": text,
                 }
                 projected = self.estimator.estimate(messages + [tool_message])
-                level = classify(self.budget, projected)
-                if level == "hard":
-                    tool_message["content"] = HARD_HINT
+                if is_over_budget(self.budget, projected):
+                    # 单条过大还有救：提示缩小范围；否则累积已满，直接要求收尾。
+                    # 两种提示共用 final_notice，累计 2 次即强制收尾，避免空转。
+                    oversize = len(text) >= OVERSIZE_CHARS
+                    tool_message["content"] = OVERSIZE_HINT if oversize else HARD_HINT
                     final_notice += 1
                     if self.verbose:
                         yield {
                             "type": "trace",
                             "stage": "上下文",
                             "message": (
-                                f"上下文接近上限（估算 {projected}/{self.budget.input_limit}），"
-                                "本轮结果未纳入，要求模型收尾"
-                            ),
-                            "timing": 0,
-                        }
-                elif level == "soft":
-                    tool_message["content"] = SOFT_HINT
-                    if self.verbose:
-                        yield {
-                            "type": "trace",
-                            "stage": "上下文",
-                            "message": (
-                                f"上下文偏紧（估算 {projected}/{self.budget.input_limit}），"
-                                "本轮结果未纳入，提示缩小查询"
+                                f"上下文达到上限（估算 {projected}/{self.budget.input_limit}），"
+                                + (
+                                    f"单条结果 {len(text)} 字符过大，提示缩小范围（第 {final_notice} 次）"
+                                    if oversize
+                                    else f"要求模型收尾（第 {final_notice} 次）"
+                                )
                             ),
                             "timing": 0,
                         }

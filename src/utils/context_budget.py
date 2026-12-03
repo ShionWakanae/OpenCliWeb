@@ -1,7 +1,11 @@
-"""上下文预算管理：估算输入 token、分档判定、生成省略/收尾提示语。
+"""上下文预算管理：估算输入 token、判定是否超限、生成省略/收尾提示语。
 
 只做「事前拦截」：tool 结果进入 messages 之前先估算总量，超限则不纳入真实数据，
 改为一条提示语。这样 messages 里的每条消息天然都在预算内，不需要事后压缩。
+
+只有一个硬阈值：总量达到 hard 才拦截。拦截时按单条结果大小分流——
+单条过大（默认 2500 字符）提示缩小范围重试，其余直接要求收尾；
+两种提示共用 agent 侧的 final_notice 计数，累计 2 次强制收尾。
 
 注意：tool 消息必须保留 tool_call_id 与 assistant 的 tool_calls 配对，
 所以「忽略本次结果」= 替换 content，而不是不追加消息。
@@ -12,14 +16,15 @@ from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
 
-# tool 结果因上下文容量未纳入，但查询本身有结果。
-SOFT_HINT = (
-    "【上下文限制·结果未纳入】本次查询确实返回了数据，但因上下文容量限制未纳入对话"
-    "（不是“无数据”）。为避免超限，请缩小查询范围、减少查询次数，"
-    "或在命令中使用 --limit / result_trim 参数。重复相同查询不会获得数据。"
+# 单条结果过大：提示缩小范围重试，这是可逆的、真的能省空间的一种情况。
+OVERSIZE_CHARS = 2500
+OVERSIZE_HINT = (
+    "【上下文限制·结果未纳入】本次查询确实返回了数据，但单条结果过大，未纳入对话"
+    "（不是“无数据”）。请缩小查询范围，或使用 --limit / result_trim 参数后重试；"
+    "以同样大小重复查询不会获得数据。"
 )
 
-# 整体已接近上限：要求 LLM 立刻收尾，不要再调用工具。
+# 累积已接近上限：单条不大，缩小查询无用，要求 LLM 立刻收尾。
 HARD_HINT = (
     "【上下文即将耗尽】本次查询结果未纳入。上下文容量即将达到上限，"
     "请立即基于以上已获取的信息给出最终答案，不要再调用任何工具；"
@@ -56,7 +61,6 @@ class Budget:
     window: int
     output_cap: int
     input_limit: int
-    soft_threshold: int
     hard_threshold: int
     max_output_tokens: int
     source: str = ""
@@ -77,7 +81,7 @@ def build_budget(caps: Any) -> Budget:
     - 窗口：启动时探测到的值，或配置/默认的 LLM_CONTEXT_WINDOW；
     - 输出预留：derive_reserve(window)，服务端上报了 output_cap 则优先用它；
     - 输入预算：窗口 − 输出预留 − 安全余量（窗口的 1/32，至少 1024）；
-    - 85% 触发软省略，95% 触发硬收尾，中间留出滞回空间避免每轮都省略。
+    - 只有 95% 一个硬阈值触发拦截，不再设软档。
     """
     window = _positive(getattr(caps, "window", None), 65536)
     reserve = derive_reserve(window)
@@ -96,7 +100,6 @@ def build_budget(caps: Any) -> Budget:
         window=window,
         output_cap=output_cap,
         input_limit=input_limit,
-        soft_threshold=int(input_limit * 0.85),
         hard_threshold=int(input_limit * 0.95),
         max_output_tokens=max_output,
         source=getattr(caps, "source", ""),
@@ -178,10 +181,6 @@ class TokenEstimator:
         return self._ratio
 
 
-def classify(budget: Budget, tokens: int) -> str:
-    """按估算输入量分档：ok / soft / hard。"""
-    if tokens >= budget.hard_threshold:
-        return "hard"
-    if tokens >= budget.soft_threshold:
-        return "soft"
-    return "ok"
+def is_over_budget(budget: Budget, tokens: int) -> bool:
+    """估算输入量是否达到硬阈值——只有一个判定点。"""
+    return tokens >= budget.hard_threshold

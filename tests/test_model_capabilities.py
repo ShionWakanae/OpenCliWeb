@@ -132,7 +132,8 @@ class ModelCapabilitiesTests(unittest.TestCase):
         )
         with patch.object(mc, "probe", return_value=fallback):
             with patch.object(mc, "log") as mock_log:
-                caps = mc.initialize()
+                with patch.object(mc.settings, "llm_context_probe", True):
+                    caps = mc.initialize()
         self.assertEqual(caps.window, 65536)
         message = mock_log.call_args.args[0]
         self.assertIn("回落", message)
