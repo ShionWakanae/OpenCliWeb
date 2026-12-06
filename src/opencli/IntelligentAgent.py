@@ -103,6 +103,13 @@ class IntelligentCLIAgent:
 拼接出完整命令字符串后：
 执行 cmd_exec(...)，返回执行结果
 
+## 结果分析规则：
+当需要从工具返回的数据中筛选、比较或排序时（例如找出耗时最短、价格最低、日期最近的一项）：
+1. 先逐条列出所有符合条件的候选及其关键字段
+2. 再基于列出的候选逐一比较
+3. 最后才给出结论
+禁止跳过列举和比较直接下结论。
+
 ## 命令参数规则：
 不要拼 opencli
 不要拼 cmd
@@ -231,7 +238,7 @@ class IntelligentCLIAgent:
                 messages=messages,
                 tools=self.tools,
                 tool_choice="auto",
-                temperature=0.1,
+                temperature=0,
                 stream=True,
                 stream_options={"include_usage": True},
                 extra_body=extra_body,

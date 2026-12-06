@@ -57,7 +57,7 @@ class SiteAgent:
         response = self.client.chat.completions.create(
             model=self.model,
             messages=messages,
-            temperature=0.1,
+            temperature=0,
             response_format={"type": "json_object"},
             stream=False,
             extra_body={
