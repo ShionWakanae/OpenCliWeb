@@ -224,8 +224,9 @@ class OpenCLIService:
     def _log_doctor_evaluation(self, evaluation):
         """打印 doctor 自检结果。
 
-        issues 只作为警告展示，不阻断启动；
-        只有 daemon / extension / connectivity 三项失败才会阻断。
+        OPENCLI 的 issues 已包含全部诊断文本（含各 flag 的修复指引），
+        本处只做透传，不再把结构化 flag 二次翻译为简化警告，避免重复输出。
+        只有 daemon / extension / connectivity 三项失败才会阻断启动。
         """
         for component, status in evaluation.checks.items():
             if status:
@@ -243,24 +244,8 @@ class OpenCLIService:
         if duration_ms is not None and evaluation.checks.get("Connectivity"):
             log(f"[Service] opencli connectivity: {duration_ms}ms", False)
 
-        # 警告信息，不影响启动
-        warnings = []
-        if details.get("daemonFlaky"):
-            warnings.append("daemon is unstable")
-        if details.get("daemonStale"):
-            warnings.append("daemon version is stale")
-        if details.get("extensionFlaky"):
-            warnings.append("extension connection is unstable")
-        if details.get("extensionOutdated"):
-            current = clean_version(details.get("extensionVersion"))
-            latest = clean_version(details.get("latestExtensionVersion"))
-            if current and latest:
-                warnings.append(f"extension update available: {current} → {latest}")
-            else:
-                warnings.append("extension is outdated")
-        for warning in warnings:
-            log(f"[Service] opencli ⚠ {warning}", False)
-
+        # OPENCLI 的 issues 已包含每个 flag 对应的诊断文本与修复指引，
+        # 直接透传即可；不要再用结构化 flag 生成简化警告，否则同一问题打印两次。
         for issue in evaluation.issues:
             log(f"[Service] opencli ⚠ {issue}", False)
 
