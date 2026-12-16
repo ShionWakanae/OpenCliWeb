@@ -562,7 +562,6 @@ def main():
                                     ).style("width: 100%;")
                                     run_client_js(context.client, f"""
                                     if (window.MathJax) {{
-                                        MathJax.typesetPromise();
                                         const el = document.getElementById("assistant-msg{message_id}");
                                         MathJax.typesetPromise([el]);
                                     }}
@@ -981,7 +980,6 @@ def main():
                     assistant_message.update()
                     run_client_js(client, f"""
                     if (window.MathJax) {{
-                        MathJax.typesetPromise();
                         const el = document.getElementById("assistant-msg{message_id}");
                         MathJax.typesetPromise([el]);
                     }}
