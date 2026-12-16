@@ -1,6 +1,7 @@
 import datetime
 import html
 import re
+import time
 import traceback
 import markdown
 import json
@@ -561,7 +562,6 @@ def main():
                                     ).style("width: 100%;")
                                     run_client_js(context.client, f"""
                                     if (window.MathJax) {{
-                                        MathJax.typesetPromise();
                                         const el = document.getElementById("assistant-msg{message_id}");
                                         MathJax.typesetPromise([el]);
                                     }}
@@ -725,6 +725,7 @@ def main():
                     timing = {}
                     # consume
                     accumulated = ""
+                    last_flush = time.monotonic()
                     accumulated_reasoning = ""
                     model_name = ""
                     prompt_tokens = 0
@@ -770,13 +771,18 @@ def main():
                                 or "。" in accumulated
                                 or len(accumulated) > 150
                             ):
-                                assistant_message_content += accumulated
-                                accumulated = ""
-                                assistant_message.content = render_markdown_html(
-                                    assistant_message_content
-                                )
-                                assistant_message.update()
-                                auto_scroll_chat(client)
+                                # throttle: only flush if >=200ms since the last
+                                # flush, otherwise keep accumulating for the next trigger
+                                now = time.monotonic()
+                                if now - last_flush >= 0.2:
+                                    assistant_message_content += accumulated
+                                    accumulated = ""
+                                    assistant_message.content = render_markdown_html(
+                                        assistant_message_content
+                                    )
+                                    assistant_message.update()
+                                    auto_scroll_chat(client)
+                                    last_flush = now
 
                         elif event["type"] == "reasoning":
                             if len(accumulated) > 0:
@@ -974,7 +980,6 @@ def main():
                     assistant_message.update()
                     run_client_js(client, f"""
                     if (window.MathJax) {{
-                        MathJax.typesetPromise();
                         const el = document.getElementById("assistant-msg{message_id}");
                         MathJax.typesetPromise([el]);
                     }}
