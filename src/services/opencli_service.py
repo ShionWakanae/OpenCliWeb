@@ -10,6 +10,7 @@ from utils.opencli_doctor import (
     parse_profile_list_envelope,
 )
 from utils.opencli_envelope import parse_envelope
+from utils.browser_control import is_browser_running, launch_edge_minimized
 from utils.version_text import clean_version, format_versions
 from opencli.IntelligentAgent import IntelligentCLIAgent
 from opencli.OpenCLITool import OpenCLITool
@@ -62,101 +63,73 @@ def create_agent(
 
 
 class OpenCLIService:
+    # opencli doctor 最多尝试次数；每次失败后执行一种恢复动作再重试
+    MAX_DOCTOR_ATTEMPTS = 3
+
     def __init__(
         self,
     ):
         log("[Service] init...")
+        # 致命错误不再抛出：记录为状态，由 stream_answer 以事件流优雅收尾。
+        # 构造期抛异常会在 `service.stream_answer` 属性访问阶段就冒泡成 traceback，
+        # 那时 stream_answer 内部的 try 还没生效，CLI / WebUI 都拦不住。
+        self.fatal_error = None
         self._cli_tool = OpenCLITool()
 
         # check node.js version
         r = self._cli_tool._execute_any_command("node --version")
         if not r.success:
             log(r.error, False)
-            log(
-                "[Service] node.js check failed, please install node.js >= 20",
-                False,
-            )
-            raise RuntimeError("[Service] node.js check failed, please install node.js >= 20")
-        else:
-            log(f"[Service] node.js version: {clean_version(r.stdout)}")
+            log("[Service] node.js check failed, please install node.js >= 20", False)
+            self.fatal_error = "未检测到 Node.js（需 >= 20），请先安装后重试。"
+            return
+        log(f"[Service] node.js version: {clean_version(r.stdout)}")
 
         # 只检查 opencli 是否可用，版本统一在 doctor 结果里打印一次
         r = self._cli_tool._execute_opencli_command("--version")
         if not r.success:
             log(r.error, False)
-            log(
-                "[Service] opencli check failed, please 'npm install -g @jackwener/opencli'",
-                False,
-            )
-            raise RuntimeError("[Service] opencli check failed, please 'npm install -g @jackwener/opencli'")
+            log("[Service] opencli check failed, please 'npm install -g @jackwener/opencli'", False)
+            self.fatal_error = "未安装 opencli，请先执行 npm install -g @jackwener/opencli 后重试。"
+            return
 
-        # 记录是否连接profile
-        check_profile_connect = False
         evaluation = None
         all_ok = False
-        while True:
-            # opencli doctor
+        # 两种恢复动作各执行一次，避免对同一问题反复无效重试
+        recovery = {"browser": False, "profile": False}
+
+        for attempt in range(1, self.MAX_DOCTOR_ATTEMPTS + 1):
             evaluation, error, raw_output = self._run_doctor()
 
             if error is not None:
                 # opencli 自身报错（如 ok:false 信封）
-                log(
-                    f"[Service] opencli doctor failed: {error.get('message', '')}",
-                    False,
-                )
-                code = error.get("code")
-                if code:
-                    log(f"[Service] opencli doctor error code: {code}", False)
-                hint = error.get("hint") or error.get("help")
-                if hint:
-                    log(f"[Service] {hint}", False)
-                log(
-                    "[Service] opencli doctor failed, please check!",
-                    False,
-                )
-                raise RuntimeError("[Service] opencli doctor failed, please check!")
+                self._handle_doctor_error(error)
+                return
 
             if evaluation is None:
-                log(
-                    "[Service] opencli doctor output could not be parsed, please check!",
-                    False,
-                )
-                raise RuntimeError("[Service] opencli doctor output could not be parsed, please check!")
+                log("[Service] opencli doctor output could not be parsed, please check!", False)
+                self.fatal_error = "opencli doctor 输出无法解析，请检查 opencli 版本。"
+                return
 
             # 三项检查：Daemon / Extension / Connectivity
             self._log_doctor_evaluation(evaluation)
             all_ok = evaluation.all_ok
-
-            if all_ok:
-                break
-            if check_profile_connect:
+            if all_ok or attempt == self.MAX_DOCTOR_ATTEMPTS:
                 break
 
-            check_profile_connect = True
-            profile_label = self._pick_recovery_profile(evaluation, raw_output)
-            if profile_label:
-                log(f"[Service] try use profile `{profile_label}` ...")
-                r = self._cli_tool._execute_any_command(
-                    ["opencli", "profile", "use", profile_label]
-                )
-                if not r.success:
-                    detail = self._command_error(r)
-                    log(f"[Service] opencli profile use failed for `{profile_label}`: {detail}", False)
-                    log(
-                        "[Service] recovery failed. Check that the profile alias/context ID is valid and that the OpenCLI daemon is running, then retry `opencli profile list`.",
-                        False,
-                    )
-                    break
-                else:
-                    log(self._profile_use_summary(r.stdout))
-            time.sleep(2)
-            log("[Service] Let's wait a minute.")
-            time.sleep(2)
-            log("[Service] Not really one minute, I mean maybe a few seconds...")
-            time.sleep(2)
-            log("[Service] OK try again...")
+            # 每轮只做一种恢复动作：扩展未连接时优先拉起浏览器，其次切 profile
+            if (
+                self._extension_looks_disconnected(evaluation)
+                and not recovery["browser"]
+            ):
+                recovery["browser"] = True
+                self._try_launch_browser()
+            elif not recovery["profile"]:
+                recovery["profile"] = True
+                self._try_recover_profile(evaluation, raw_output)
 
-        # 如果有任何检查失败，则退出
+            self._wait_before_retry()
+
         if not all_ok:
             failed = ", ".join(evaluation.failed_checks) if evaluation else ""
             log(
@@ -166,11 +139,73 @@ class OpenCLIService:
             )
             if evaluation is not None:
                 log(self._format_doctor_summary(evaluation), False)
-            raise RuntimeError(
-                "[Service] opencli doctor validation failed: " + failed
+            self.fatal_error = (
+                f"环境自检未通过（{failed or 'doctor'}）：已尝试自动启动浏览器并重试，"
+                "仍未就绪。请确认 Edge 已打开且 opencli 扩展已连接，然后重试。"
             )
+            return
 
         log("[Service] opencli doctor passed")
+
+    def _handle_doctor_error(self, error):
+        log(f"[Service] opencli doctor failed: {error.get('message', '')}", False)
+        code = error.get("code")
+        if code:
+            log(f"[Service] opencli doctor error code: {code}", False)
+        hint = error.get("hint") or error.get("help")
+        if hint:
+            log(f"[Service] {hint}", False)
+        log("[Service] opencli doctor failed, please check!", False)
+        self.fatal_error = (
+            f"opencli doctor 报错：{error.get('message', '未知错误')}。"
+            "请按上方提示处理后重试。"
+        )
+
+    @staticmethod
+    def _extension_looks_disconnected(evaluation) -> bool:
+        """Daemon 正常但扩展/连通性失败：典型的浏览器没开或扩展没连。"""
+        checks = evaluation.checks
+        return bool(checks.get("Daemon")) and (
+            not checks.get("Extension") or not checks.get("Connectivity")
+        )
+
+    def _try_launch_browser(self):
+        if is_browser_running():
+            log("[Service] browser process detected, skip auto-launch.")
+            return
+        log("[Service] no browser process; launching Edge minimized and waiting for extension...")
+        if launch_edge_minimized():
+            # 冷启动 + 扩展握手需要时间，额外缓冲一轮
+            time.sleep(3)
+        else:
+            log("[Service] failed to launch Edge automatically.", False)
+
+    def _try_recover_profile(self, evaluation, raw_output):
+        profile_label = self._pick_recovery_profile(evaluation, raw_output)
+        if not profile_label:
+            return
+        log(f"[Service] try use profile `{profile_label}` ...")
+        r = self._cli_tool._execute_any_command(
+            ["opencli", "profile", "use", profile_label]
+        )
+        if not r.success:
+            detail = self._command_error(r)
+            log(f"[Service] opencli profile use failed for `{profile_label}`: {detail}", False)
+            log(
+                "[Service] recovery failed. Check that the profile alias/context ID is valid and that the OpenCLI daemon is running, then retry `opencli profile list`.",
+                False,
+            )
+            return
+        log(self._profile_use_summary(r.stdout))
+
+    @staticmethod
+    def _wait_before_retry():
+        time.sleep(2)
+        log("[Service] Let's wait a minute.")
+        time.sleep(2)
+        log("[Service] Not really one minute, I mean maybe a few seconds...")
+        time.sleep(2)
+        log("[Service] OK try again...")
 
     def _run_doctor(self):
         """执行 opencli doctor 并解析输出。
@@ -315,6 +350,22 @@ class OpenCLIService:
         think=False,
         verbose=False,
     ):
+        # 自检未通过：走正常事件流收尾，不抛异常、不打 traceback
+        if self.fatal_error:
+            yield {
+                "type": "trace",
+                "stage": "环境自检失败",
+                "message": self.fatal_error,
+                "timing": 0,
+            }
+            yield {"type": "token", "text": f"📛 {self.fatal_error}\n"}
+            yield {
+                "type": "status",
+                "got_answer": False,
+                "source": "error",
+            }
+            return
+
         # events = []
 
         # def on_execute(event):
@@ -423,7 +474,15 @@ class _LazyService:
 
     def _ensure(self):
         if _LazyService._instance is None:
-            _LazyService._instance = OpenCLIService()
+            try:
+                _LazyService._instance = OpenCLIService()
+            except Exception as e:
+                # 兜底：即使构造阶段出现意外错误，也转成事件流收尾而非 traceback
+                fallback = OpenCLIService.__new__(OpenCLIService)
+                fallback.fatal_error = (
+                    f"服务初始化失败：{get_error_message(e)}。请按上方提示处理后重试。"
+                )
+                _LazyService._instance = fallback
         return _LazyService._instance
 
     def __getattr__(self, name):
