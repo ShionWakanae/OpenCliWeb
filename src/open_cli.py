@@ -37,7 +37,7 @@ async def main(question, think=False, verbose=False):
                 first_token = True
             accumulated += chunk
             # 遇到换行，或超过某长度个字符时输出
-            if "\n" in accumulated or len(accumulated) > 23:
+            if "\n" in accumulated or len(accumulated) > 150:
                 print(f"[bright_magenta]{accumulated}[/]", end="", flush=True)
                 last_print_char = accumulated[-1]
                 accumulated = ""
