@@ -187,6 +187,7 @@ def reduce_site_help_field(data):
         "browser",  # no need to know detail
         "positional",  # all positionals are positional
         "type",
+        "defaultFormat",  # default output format, useless for llm
     ]
     return remove_fields(data, fields)
 
