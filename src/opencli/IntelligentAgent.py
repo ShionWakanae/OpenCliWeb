@@ -159,7 +159,7 @@ class IntelligentCLIAgent:
         # 尝试解析参数为JSON或保持字符串
         try:
             args = json.loads(param_value)
-        except:  # noqa: E722
+        except json.JSONDecodeError:
             args = {param_name: param_value}
 
         return {"name": tool_name, "args": args}
@@ -220,7 +220,6 @@ class IntelligentCLIAgent:
                     "message": f"({loop_count})",
                     "timing": trace_timing * 1000,
                 }
-            tool_count = 0
             pp_start = time.perf_counter()
             first_token = False
             # 调用前快照：usage 回来时用它校准估算倍率
@@ -442,8 +441,7 @@ class IntelligentCLIAgent:
 
             # tool
             tool_start = time.perf_counter()
-            for tc in tool_calls.values():
-                tool_count += 1  # noqa: SIM113
+            for tool_count, tc in enumerate(tool_calls.values(), 1):
                 name = tc["name"]
                 try:
                     args = json.loads(tc["args"] or "{}")
