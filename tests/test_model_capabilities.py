@@ -162,16 +162,20 @@ class ModelCapabilitiesTests(unittest.TestCase):
             pass
 
         caps = ModelCapabilities(window=9500, source="配置（探测已禁用）")
-        with patch.object(svc.model_capabilities, "current", return_value=caps):
-            with patch.object(svc, "log") as mock_log:
-                # 日志在 create_agent 之前，抛异常终止生成器以跳过后续真实调用
-                with patch.object(svc, "create_agent", side_effect=StopAgent):
-                    async def consume():
-                        async for _ in svc.service.stream_answer("q"):
-                            pass
+        # 绕过懒加载单例的环境自检（Linux 无 cmd，会直接 fatal_error 收尾）
+        bare_service = svc.OpenCLIService.__new__(svc.OpenCLIService)
+        bare_service.fatal_error = None
+        with patch.object(svc, "service", bare_service), patch.object(
+            svc.model_capabilities, "current", return_value=caps
+        ), patch.object(svc, "log") as mock_log, patch.object(
+            svc, "create_agent", side_effect=StopAgent
+        ):
+            async def consume():
+                async for _ in svc.service.stream_answer("q"):
+                    pass
 
-                    with self.assertRaises(StopAgent):
-                        asyncio.run(consume())
+            with self.assertRaises(StopAgent):
+                asyncio.run(consume())
         message = mock_log.call_args.args[0]
         self.assertIn("[Service] LLM:", message)
         self.assertIn("ctx 9500 (configured)", message)
