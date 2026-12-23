@@ -53,7 +53,7 @@ def loads_object(text: str) -> dict | None:
         payload = json.loads(text)
         if isinstance(payload, dict):
             return payload
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
     start = text.find("{")
@@ -62,7 +62,7 @@ def loads_object(text: str) -> dict | None:
 
     try:
         payload, _ = json.JSONDecoder().raw_decode(text, start)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
     return payload if isinstance(payload, dict) else None
@@ -200,9 +200,7 @@ def describe_error(
             inner = payload.get("error")
             if isinstance(inner, dict):
                 code = code or str(inner.get("code") or "").strip()
-                hint = hint or str(
-                    inner.get("hint") or inner.get("help") or ""
-                ).strip()
+                hint = hint or str(inner.get("hint") or inner.get("help") or "").strip()
                 return format_error(inner), code, hint
             message = payload.get("message") or payload.get("error")
             if message:

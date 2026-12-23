@@ -12,9 +12,9 @@
 """
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
-
+from typing import Any
 
 # 单条结果过大：提示缩小范围重试，这是可逆的、真的能省空间的一种情况。
 OVERSIZE_CHARS = 2500
@@ -33,8 +33,7 @@ HARD_HINT = (
 
 # 两次硬收尾后 LLM 仍坚持 toolcall：丢弃该轮 assistant(tool_calls)，改发这条 user 消息。
 FORCED_FINAL_HINT = (
-    "上下文容量已达上限，禁止再调用任何工具。"
-    "请立即基于以上已获取的信息给出最终答案。"
+    "上下文容量已达上限，禁止再调用任何工具。请立即基于以上已获取的信息给出最终答案。"
 )
 
 # 强制收尾轮仍返回 toolcall，或循环耗尽时的兜底回答。
@@ -121,8 +120,8 @@ class TokenEstimator:
     约 1 token、ASCII 约 1/4 token 计算，再用 usage.prompt_tokens 校准倍率。
     """
 
-    def __init__(self, tools: Optional[Sequence[dict]] = None):
-        self._ratio: Optional[float] = None
+    def __init__(self, tools: Sequence[dict] | None = None):
+        self._ratio: float | None = None
         self._tools_overhead = self.count_units(
             json.dumps(tools or [], ensure_ascii=False)
         )
@@ -157,9 +156,7 @@ class TokenEstimator:
 
             tool_calls = message.get("tool_calls")
             if isinstance(tool_calls, list) and tool_calls:
-                total += self.count_units(
-                    json.dumps(tool_calls, ensure_ascii=False)
-                )
+                total += self.count_units(json.dumps(tool_calls, ensure_ascii=False))
             # role / name 等字段的固定开销
             total += 4
         return max(0, int(total * (self._ratio or 1.0)))
@@ -177,7 +174,7 @@ class TokenEstimator:
             self._ratio = 0.7 * self._ratio + 0.3 * ratio
 
     @property
-    def ratio(self) -> Optional[float]:
+    def ratio(self) -> float | None:
         return self._ratio
 
 

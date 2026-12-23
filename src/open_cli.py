@@ -1,10 +1,11 @@
-import asyncio
-
 # import json
 import argparse
+import asyncio
+
 from rich import print
-from utils.charstrings import display_width, truncate_by_width_approx
+
 from services.opencli_service import service
+from utils.charstrings import display_width, truncate_by_width_approx
 from utils.logger import logger
 from utils.model_capabilities import initialize as init_model_capabilities
 

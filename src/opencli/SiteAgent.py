@@ -1,7 +1,9 @@
 import json
+
 from openai import OpenAI
-from utils.settings import settings
+
 from utils.json_extractor import safe_extract_json_fields
+from utils.settings import settings
 
 
 class SiteAgent:
@@ -76,5 +78,5 @@ class SiteAgent:
             result = safe_extract_json_fields(content, ["desc"])
             return result.get("desc", "").strip()
 
-        except Exception:
+        except Exception:  # noqa: BLE001
             return ""

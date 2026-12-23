@@ -1,20 +1,21 @@
 import datetime
 import html
+import json
+import math
 import re
 import time
 import traceback
-import markdown
-import json
-import math
 from pathlib import Path
-from nicegui import ui, app, context, background_tasks
-from rich import print
-from services.opencli_service import service
-from utils.logger import logger
-from utils.settings import settings, version_num
-from utils.charstrings import display_width, truncate_by_width_approx
-from utils.model_capabilities import initialize as init_model_capabilities
 
+import markdown
+from nicegui import app, background_tasks, context, ui
+from rich import print
+
+from services.opencli_service import service
+from utils.charstrings import display_width, truncate_by_width_approx
+from utils.logger import logger
+from utils.model_capabilities import initialize as init_model_capabilities
+from utils.settings import settings, version_num
 
 log = logger.log
 
@@ -68,7 +69,7 @@ _EVENT_ATTR_RE = re.compile(
 )
 # 旧历史里可能已存下未转义的危险标签，回放时一并移除
 _UNSAFE_TAG_RE = re.compile(
-    r'<\s*/?\s*(?:script|iframe|object|embed|link|meta|base|form)\b[^>]*>',
+    r"<\s*/?\s*(?:script|iframe|object|embed|link|meta|base|form)\b[^>]*>",
     re.IGNORECASE,
 )
 
@@ -80,7 +81,7 @@ def _sanitize_rendered_html(rendered_html: str) -> str:
     def replace_url(match):
         url = match.group("url")
         if re.match(r"^\s*(?:javascript|vbscript|data)\s*:", url, re.IGNORECASE):
-            return f'{match.group("attr")}={match.group("q")}#{match.group("q")}'
+            return f"{match.group('attr')}={match.group('q')}#{match.group('q')}"
         return match.group(0)
 
     text = _UNSAFE_URL_RE.sub(replace_url, text)
@@ -152,26 +153,28 @@ def main():
         debug_panel.update()
 
     def confirm_clear():
-        with ui.dialog().props("persistent") as dialog:
-            with ui.card().style(
+        with (
+            ui.dialog().props("persistent") as dialog,
+            ui.card().style(
                 """
                 width: 500px;
                 max-width: 90vw;
                 background: #313131;
                 """
-            ):
-                ui.markdown("### 清空聊天记录")
-                ui.label("确定清空聊天记录吗，目前清空后聊天记录就无法恢复了哦？")
+            ),
+        ):
+            ui.markdown("### 清空聊天记录")
+            ui.label("确定清空聊天记录吗，目前清空后聊天记录就无法恢复了哦？")
 
-                with ui.row().classes("w-full justify-end gap-2 mt-4"):
-                    ui.button("取消", on_click=dialog.close).props("flat icon='close'")
-                    ui.button(
-                        "确定",
-                        on_click=lambda: (
-                            clear_chat(),
-                            dialog.close(),
-                        ),
-                    ).props("color=primary icon='check'")
+            with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                ui.button("取消", on_click=dialog.close).props("flat icon='close'")
+                ui.button(
+                    "确定",
+                    on_click=lambda: (
+                        clear_chat(),
+                        dialog.close(),
+                    ),
+                ).props("color=primary icon='check'")
         dialog.open()
 
     message_id = 0
@@ -226,7 +229,7 @@ def main():
             if not data or len(data) == 0:
                 return None
             return data
-        except Exception:
+        except Exception:  # noqa: BLE001
             return None
 
     def create_spiral_layout(sites_data):
@@ -531,41 +534,46 @@ def main():
                 with chat_scroll:
                     for item in chat_history:
                         if not item["confirm"]:
-                            with ui.row().classes("w-full justify-end"):
-                                with ui.chat_message(
+                            with (
+                                ui.row().classes("w-full justify-end"),
+                                ui.chat_message(
                                     sent=True,
                                     name="用户🧑",
                                     stamp=item.get("qtime", ""),
-                                ).style("max-width: 85%;"):
-                                    ui.markdown(item.get("question", ""))
+                                ).style("max-width: 85%;"),
+                            ):
+                                ui.markdown(item.get("question", ""))
 
-                        with ui.column().classes("w-full items-start mt-0 mb-0"):
-                            with ui.chat_message(
+                        with (
+                            ui.column().classes("w-full items-start mt-0 mb-0"),
+                            ui.chat_message(
                                 sent=False,
                                 name="🧠历史回复",
-                            ).style("max-width: 95%;"):
-                                with ui.column().classes(
-                                    "w-full items-start mt-0 mb-0"
-                                ):
-                                    message_id += 1
-                                    # "trace": trace_message_ui.content,
-                                    with ui.expansion("执行过程").style(
-                                        "width: 100%; max-width: 100%; overflow-x: auto;"
-                                    ):
-                                        ui.html(
-                                            _sanitize_rendered_html(item.get("trace", ""))
-                                        ).style("width: 100%;")
-                                    ui.html(
-                                        _sanitize_rendered_html(item.get("answer", ""))
-                                    ).props(
-                                        f"id=assistant-msg{message_id}"
-                                    ).style("width: 100%;")
-                                    run_client_js(context.client, f"""
+                            ).style("max-width: 95%;"),
+                            ui.column().classes("w-full items-start mt-0 mb-0"),
+                        ):
+                            message_id += 1
+                            # "trace": trace_message_ui.content,
+                            with ui.expansion("执行过程").style(
+                                "width: 100%; max-width: 100%; overflow-x: auto;"
+                            ):
+                                ui.html(
+                                    _sanitize_rendered_html(item.get("trace", ""))
+                                ).style("width: 100%;")
+                            ui.html(
+                                _sanitize_rendered_html(item.get("answer", ""))
+                            ).props(f"id=assistant-msg{message_id}").style(
+                                "width: 100%;"
+                            )
+                            run_client_js(
+                                context.client,
+                                f"""
                                     if (window.MathJax) {{
                                         const el = document.getElementById("assistant-msg{message_id}");
                                         MathJax.typesetPromise([el]);
                                     }}
-                                    """)
+                                    """,
+                            )
 
                 alen = len(chat_scroll.default_slot.children)
                 clear_badge.set_text(f"{alen}")
@@ -626,12 +634,12 @@ def main():
                     max-width: 860px;
                     margin-left: 20px;
                     margin-right: 20px;
-                """) as input_box
+                """) as input_box,
+                input_box.add_slot("append"),
             ):
-                with input_box.add_slot("append"):
-                    send_button = ui.button(
-                        icon="send",
-                    ).props("flat round dense")
+                send_button = ui.button(
+                    icon="send",
+                ).props("flat round dense")
 
             @background_tasks.await_on_shutdown
             async def send_message(
@@ -677,13 +685,15 @@ def main():
                     qtime = f"🕐{datetime.datetime.now().strftime('%H:%M:%S')}"
                     with chat_scroll:
                         # 用户消息：右边
-                        with ui.row().classes("w-full justify-end"):
-                            with ui.chat_message(
+                        with (
+                            ui.row().classes("w-full justify-end"),
+                            ui.chat_message(
                                 sent=True,
                                 name="用户🧑",
                                 stamp=qtime,
-                            ).style("max-width: 85%;"):
-                                ui.markdown(message)
+                            ).style("max-width: 85%;"),
+                        ):
+                            ui.markdown(message)
 
                         # 助理消息
                         with ui.column().classes("w-full items-start mt-0 mb-0"):
@@ -692,33 +702,31 @@ def main():
                                 name="✨智能助理",
                             ).style("max-width: 95%;")
 
-                            with llm_msg:
-                                with ui.column().classes(
-                                    "w-full items-start mt-0 mb-0"
-                                ):
-                                    assistant_stage_spinner = ui.spinner(
-                                        "dots", size="md"
-                                    ).classes("mt-0 mb-0")
-                                    assistant_answer_spinner = ui.spinner(
-                                        "facebook", size="md"
-                                    ).classes("mt-0 mb-0")
-                                    assistant_answer_spinner.set_visibility(False)
-                                    trace_expansion = ui.expansion("执行中……").style(
-                                        "width: 100%; max-width: 100%; overflow-x: auto;"
-                                    )
-                                    trace_expansion.open()
-                                    with trace_expansion:
-                                        trace_message_ui = ui.html().style(
-                                            "width: 100%;"
-                                        )
-                                    nonlocal message_id
-                                    message_id += 1
-                                    assistant_message = (
-                                        ui.html("")
-                                        .props(f"id=assistant-msg{message_id}")
-                                        .style("width: 100%;")
-                                    )
-                                    auto_scroll_chat(client)
+                            with (
+                                llm_msg,
+                                ui.column().classes("w-full items-start mt-0 mb-0"),
+                            ):
+                                assistant_stage_spinner = ui.spinner(
+                                    "dots", size="md"
+                                ).classes("mt-0 mb-0")
+                                assistant_answer_spinner = ui.spinner(
+                                    "facebook", size="md"
+                                ).classes("mt-0 mb-0")
+                                assistant_answer_spinner.set_visibility(False)
+                                trace_expansion = ui.expansion("执行中……").style(
+                                    "width: 100%; max-width: 100%; overflow-x: auto;"
+                                )
+                                trace_expansion.open()
+                                with trace_expansion:
+                                    trace_message_ui = ui.html().style("width: 100%;")
+                                nonlocal message_id
+                                message_id += 1
+                                assistant_message = (
+                                    ui.html("")
+                                    .props(f"id=assistant-msg{message_id}")
+                                    .style("width: 100%;")
+                                )
+                                auto_scroll_chat(client)
 
                     # state
                     got_answer = False
@@ -978,12 +986,15 @@ def main():
                         render_markdown_html(assistant_message_content) + footer
                     )
                     assistant_message.update()
-                    run_client_js(client, f"""
+                    run_client_js(
+                        client,
+                        f"""
                     if (window.MathJax) {{
                         const el = document.getElementById("assistant-msg{message_id}");
                         MathJax.typesetPromise([el]);
                     }}
-                    """)
+                    """,
+                    )
 
                     history_item = {
                         "question": message,
@@ -995,10 +1006,10 @@ def main():
                     }
                     chat_history.append(history_item)
 
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     log(e)
                     print(traceback.format_exc())
-                    assistant_message_content += f"  \n  \n  `📛出现了错误：{str(e)}`！"
+                    assistant_message_content += f"  \n  \n  `📛出现了错误：{e}`！"
                     atime = f"🕐{datetime.datetime.now().strftime('%H:%M:%S')}"
                     if assistant_message:
                         assistant_message.content = render_markdown_html(
@@ -1041,9 +1052,7 @@ def login():
 
     def try_login():
         # 非本机监听时禁止空凭据登录，避免认证被空表单绕过
-        if not settings.local_only and not (
-            username.value and password.value
-        ):
+        if not settings.local_only and not (username.value and password.value):
             ui.notify(
                 "非本机访问必须输入 .env 中配置的用户名和密码",
                 color="negative",

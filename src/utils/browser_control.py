@@ -45,6 +45,7 @@ def _is_running_windows(timeout: float) -> bool:
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -59,6 +60,7 @@ def _is_running_posix(timeout: float) -> bool:
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -95,7 +97,12 @@ def _launch_windows() -> bool:
 
 def _launch_posix() -> bool:
     exe = None
-    for name in ("microsoft-edge", "microsoft-edge-stable", "google-chrome", "chromium"):
+    for name in (
+        "microsoft-edge",
+        "microsoft-edge-stable",
+        "google-chrome",
+        "chromium",
+    ):
         exe = shutil.which(name)
         if exe:
             break

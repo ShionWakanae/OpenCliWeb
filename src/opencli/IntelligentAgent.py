@@ -5,7 +5,6 @@ import os
 import time
 import traceback
 from datetime import date
-from typing import Optional
 
 import yaml
 from openai import AsyncOpenAI
@@ -35,7 +34,7 @@ class IntelligentCLIAgent:
         self,
         client: AsyncOpenAI,
         model: str,
-        opencli_tool: Optional[OpenCLITool] = None,
+        opencli_tool: OpenCLITool | None = None,
         think=False,
         verbose=False,
     ):
@@ -103,13 +102,6 @@ class IntelligentCLIAgent:
 拼接出完整命令字符串后：
 执行 cmd_exec(...)，返回执行结果
 
-## 结果分析规则：
-当需要从工具返回的数据中筛选、比较或排序时（例如找出耗时最短、价格最低、日期最近的一项）：
-1. 先逐条列出所有符合条件的候选及其关键字段
-2. 再基于列出的候选逐一比较
-3. 最后才给出结论
-禁止跳过列举和比较直接下结论。
-
 ## 命令参数规则：
 不要拼 opencli
 不要拼 cmd
@@ -167,7 +159,7 @@ class IntelligentCLIAgent:
         # 尝试解析参数为JSON或保持字符串
         try:
             args = json.loads(param_value)
-        except:
+        except json.JSONDecodeError:
             args = {param_name: param_value}
 
         return {"name": tool_name, "args": args}
@@ -228,7 +220,6 @@ class IntelligentCLIAgent:
                     "message": f"({loop_count})",
                     "timing": trace_timing * 1000,
                 }
-            tool_count = 0
             pp_start = time.perf_counter()
             first_token = False
             # 调用前快照：usage 回来时用它校准估算倍率
@@ -450,12 +441,11 @@ class IntelligentCLIAgent:
 
             # tool
             tool_start = time.perf_counter()
-            for tc in tool_calls.values():
-                tool_count += 1
+            for tool_count, tc in enumerate(tool_calls.values(), 1):
                 name = tc["name"]
                 try:
                     args = json.loads(tc["args"] or "{}")
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     print(f"Error parsing args: {e}")
                     if self.verbose:
                         print(traceback.format_exc())
@@ -493,7 +483,7 @@ class IntelligentCLIAgent:
                         self.opencli_tool.execute, name, args
                     )
 
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     result = {
                         "success": False,
                         "error": str(e),
