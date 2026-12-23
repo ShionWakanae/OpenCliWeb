@@ -1,7 +1,13 @@
 import time
 import traceback
+
 from openai import AsyncOpenAI
-from utils.settings import settings
+
+from opencli.IntelligentAgent import IntelligentCLIAgent
+from opencli.OpenCLITool import OpenCLITool
+from utils import model_capabilities
+from utils.browser_control import is_browser_running, launch_edge_minimized
+from utils.logger import logger
 from utils.opencli_doctor import (
     evaluate_doctor_output,
     find_legacy_disconnected_profile,
@@ -10,12 +16,8 @@ from utils.opencli_doctor import (
     parse_profile_list_envelope,
 )
 from utils.opencli_envelope import parse_envelope
-from utils.browser_control import is_browser_running, launch_edge_minimized
+from utils.settings import settings
 from utils.version_text import clean_version, format_versions
-from opencli.IntelligentAgent import IntelligentCLIAgent
-from opencli.OpenCLITool import OpenCLITool
-from utils.logger import logger
-from utils import model_capabilities
 
 log = logger.log
 
@@ -25,7 +27,7 @@ def get_error_message(e: Exception) -> str:
     if hasattr(e, "body"):
         try:
             return e.body["error"]["message"]
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
 
     # requests
@@ -34,7 +36,7 @@ def get_error_message(e: Exception) -> str:
             data = e.response.json()
             if "error" in data:
                 return data["error"]
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
 
     if str(e).strip() != "":
@@ -89,8 +91,13 @@ class OpenCLIService:
         r = self._cli_tool._execute_opencli_command("--version")
         if not r.success:
             log(r.error, False)
-            log("[Service] opencli check failed, please 'npm install -g @jackwener/opencli'", False)
-            self.fatal_error = "未安装 opencli，请先执行 npm install -g @jackwener/opencli 后重试。"
+            log(
+                "[Service] opencli check failed, please 'npm install -g @jackwener/opencli'",
+                False,
+            )
+            self.fatal_error = (
+                "未安装 opencli，请先执行 npm install -g @jackwener/opencli 后重试。"
+            )
             return
 
         evaluation = None
@@ -107,7 +114,10 @@ class OpenCLIService:
                 return
 
             if evaluation is None:
-                log("[Service] opencli doctor output could not be parsed, please check!", False)
+                log(
+                    "[Service] opencli doctor output could not be parsed, please check!",
+                    False,
+                )
                 self.fatal_error = "opencli doctor 输出无法解析，请检查 opencli 版本。"
                 return
 
@@ -173,7 +183,9 @@ class OpenCLIService:
         if is_browser_running():
             log("[Service] browser process detected, skip auto-launch.")
             return
-        log("[Service] no browser process; launching Edge minimized and waiting for extension...")
+        log(
+            "[Service] no browser process; launching Edge minimized and waiting for extension..."
+        )
         if launch_edge_minimized():
             # 冷启动 + 扩展握手需要时间，额外缓冲一轮
             time.sleep(3)
@@ -190,7 +202,10 @@ class OpenCLIService:
         )
         if not r.success:
             detail = self._command_error(r)
-            log(f"[Service] opencli profile use failed for `{profile_label}`: {detail}", False)
+            log(
+                f"[Service] opencli profile use failed for `{profile_label}`: {detail}",
+                False,
+            )
             log(
                 "[Service] recovery failed. Check that the profile alias/context ID is valid and that the OpenCLI daemon is running, then retry `opencli profile list`.",
                 False,
@@ -332,7 +347,9 @@ class OpenCLIService:
             message = error.get("message") or "unknown error"
             log(f"[Service] opencli profile list error: {message}", False)
             if error.get("code"):
-                log(f"[Service] opencli profile list error code: {error['code']}", False)
+                log(
+                    f"[Service] opencli profile list error code: {error['code']}", False
+                )
             if error.get("hint") or error.get("help"):
                 log(f"[Service] {error.get('hint') or error.get('help')}", False)
             log(
@@ -446,7 +463,7 @@ class OpenCLIService:
                 "source": "opencli",
             }
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             print(traceback.format_exc())
             error_message = get_error_message(e)
             yield {
@@ -476,7 +493,7 @@ class _LazyService:
         if _LazyService._instance is None:
             try:
                 _LazyService._instance = OpenCLIService()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 # 兜底：即使构造阶段出现意外错误，也转成事件流收尾而非 traceback
                 fallback = OpenCLIService.__new__(OpenCLIService)
                 fallback.fatal_error = (
@@ -490,4 +507,3 @@ class _LazyService:
 
 
 service = _LazyService()
-

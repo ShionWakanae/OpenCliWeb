@@ -1,20 +1,22 @@
-import subprocess
 import json
-import yaml
-import shlex
-import traceback
 import re
-from dataclasses import dataclass
-from typing import Any
+import shlex
+import subprocess
+import traceback
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+import yaml
+
+from opencli.SiteAgent import SiteAgent
 from utils.logger import logger
 from utils.opencli_envelope import (
     describe_error,
     parse_envelope,
     parse_payload,
 )
-from opencli.SiteAgent import SiteAgent
 
 log = logger.log
 
@@ -34,9 +36,9 @@ def _has_unsafe_cmd_metachar(cmdline: str) -> bool:
         # cmd.exe 用 " 切换引号状态；\ 不转义引号（与 C runtime 不同）
         if ch == '"':
             in_quote = not in_quote
-        elif ch in ("\r", "\n", "%"):
-            return True
-        elif not in_quote and ch in ("&", "|", "<", ">", "^"):
+        elif (
+            ch in ("\r", "\n", "%") or not in_quote and ch in ("&", "|", "<", ">", "^")
+        ):
             return True
     return False
 
@@ -78,7 +80,7 @@ def get_benchmark_data():
         if not data or len(data) == 0:
             return "No data, Empty file!"
         return yaml.safe_dump(data, allow_unicode=True, default_flow_style=False)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         print(e)
         return "No data, Exception!"
 
@@ -87,10 +89,9 @@ def process_toutiao_data(data):
     """专门处理头条数据"""
     if isinstance(data, list):
         for item in data:
-            if isinstance(item, dict) and "url" in item:
+            if isinstance(item, dict) and "url" in item and "?" in item["url"]:
                 # 清理 URL
-                if "?" in item["url"]:
-                    item["url"] = item["url"].split("?")[0]
+                item["url"] = item["url"].split("?")[0]
     return data
 
 
@@ -158,14 +159,12 @@ def reduce_site_help_field(data):
             example = item["usage"]
             if "example" in item:
                 example = item["example"]
-                if example.endswith(" -f yaml"):
-                    example = example[:-8]
+                example = example.removesuffix(" -f yaml")
             if len(item["usage"]) < len(example):
                 item["usage"] = example
         elif "example" in item:
             example = item["example"]
-            if example.endswith(" -f yaml"):
-                example = example[:-8]
+            example = example.removesuffix(" -f yaml")
             item["usage"] = example
 
         # if usage ends with [options] but there are no options, remove it.
@@ -253,6 +252,7 @@ class OpenCLITool:
                 timeout=self.timeout,
                 encoding="utf-8",
                 text=True,
+                check=False,
             )
 
             # opencli 2.x：失败信封(JSON)打在 stdout 上，stderr 恒为空，
@@ -292,7 +292,7 @@ class OpenCLITool:
                 error=f"命令执行超时({self.timeout}s)",
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             if self.verbose:
                 print(traceback.format_exc())
 
@@ -311,7 +311,11 @@ class OpenCLITool:
         args = command if isinstance(command, (list, tuple)) else shlex.split(command)
         cmd = ["cmd", "/c", *self.base_args, *args]
         command_text = command if isinstance(command, str) else " ".join(command)
-        if format_output and "-f " not in command_text and "--format " not in command_text:
+        if (
+            format_output
+            and "-f " not in command_text
+            and "--format " not in command_text
+        ):
             cmd.extend(["-f", format_output])
 
         full_cmd = subprocess.list2cmdline(cmd)
@@ -357,6 +361,7 @@ class OpenCLITool:
                 timeout=self.timeout,
                 encoding="utf-8",
                 text=True,
+                check=False,
             )
 
             # opencli 2.x：失败信封(JSON)打在 stdout 上，stderr 恒为空；
@@ -417,7 +422,7 @@ class OpenCLITool:
                     # parse_payload 会识别信封并解包 data，
                     # 非信封时按请求的 json / yaml 解析。
                     data = parse_payload(result.stdout, format_output)
-                except Exception:
+                except Exception:  # noqa: BLE001
                     if self.verbose:
                         print(traceback.format_exc())
 
@@ -437,7 +442,7 @@ class OpenCLITool:
                 error=f"命令执行超时({self.timeout}s)",
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             if self.verbose:
                 print(traceback.format_exc())
 
@@ -451,15 +456,13 @@ class OpenCLITool:
         r = self._execute_opencli_command(command="--help", format_output="yaml")
         if not r.success:
             log(r.error)
-            raise Exception(r.error or "获取网站列表失败!")
-        if r.data:
-            if "site_adapters" in r.data:
-                if "sites" in r.data["site_adapters"]:
-                    data = r.data["site_adapters"]["sites"]
-                    # print(data)
-                    return data
+            raise ValueError(r.error or "获取网站列表失败!")
+        if r.data and "site_adapters" in r.data and "sites" in r.data["site_adapters"]:
+            data = r.data["site_adapters"]["sites"]
+            # print(data)
+            return data
         print(r)
-        raise Exception("获取网站列表失败!")
+        raise ValueError("获取网站列表失败!")
 
     def site_help_summary_source(self, site):
         data = self._functions["site_help"](site)
@@ -485,7 +488,7 @@ class OpenCLITool:
             try:
                 with open(cache_file, "r", encoding="utf-8") as f:
                     cache = json.load(f)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 if self.verbose:
                     print(traceback.format_exc())
                 cache = {}
@@ -508,7 +511,7 @@ class OpenCLITool:
                 )
                 cache[site] = {"desc": desc}
                 log(f"[SiteMetadata] Added: {site}：{desc}")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 log(f"[SiteMetadata] Failed: {site} ({e})")
                 print(traceback.format_exc())
                 cache[site] = {
@@ -516,7 +519,7 @@ class OpenCLITool:
                 }
 
         # 删除已失效site
-        obsolete_sites = [site for site in cache.keys() if site not in active_sites]
+        obsolete_sites = [site for site in cache if site not in active_sites]
         for site in obsolete_sites:
             del cache[site]
             log(f"[SiteMetadata] Removed: {site}")
@@ -525,7 +528,7 @@ class OpenCLITool:
         try:
             with open(cache_file, "w", encoding="utf-8") as f:
                 json.dump(cache, f, ensure_ascii=False, indent=2)
-        except Exception:
+        except Exception:  # noqa: BLE001
             if self.verbose:
                 print(traceback.format_exc())
 
@@ -600,8 +603,7 @@ class OpenCLITool:
                 "cmd ",
                 "cmd /c ",
             ):
-                if full_cmd.startswith(p):
-                    full_cmd = full_cmd[len(p) :]
+                full_cmd = full_cmd.removeprefix(p)
 
             r = self._execute_opencli_command(
                 full_cmd, format_output="yaml", result_trim=result_trim
@@ -641,7 +643,7 @@ class OpenCLITool:
                     ]
                     result["data"] = remove_fields(data, fields)
 
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     print(f"处理 result_trim 时出错: {e}")
                     if self.verbose:
                         print(traceback.format_exc())
@@ -721,7 +723,6 @@ result_trim = 10
 
     def execute(self, name, args):
         if name not in self._functions:
-            raise Exception(f"未知工具:{name}")
+            raise RuntimeError(f"未知工具:{name}")
 
         return self._functions[name](**args)
-

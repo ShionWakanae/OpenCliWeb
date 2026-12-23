@@ -7,10 +7,9 @@ def safe_extract_json_fields(text: str, fields: list[str]):
     bad_json = False
     try:
         return json.loads(text)
-    except Exception:
+    except Exception:  # noqa: BLE001
         bad_json = True
         # print(text)
-        pass
 
     # fallback regex extract
     result = {}

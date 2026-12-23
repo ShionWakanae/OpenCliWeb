@@ -7,8 +7,9 @@
 """
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -38,13 +39,13 @@ PROPS_WINDOW_PATHS = (
     "max_context_length",
 )
 
-Fetcher = Callable[[str, dict, float, Optional[dict]], Any]
+Fetcher = Callable[[str, dict, float, dict | None], Any]
 
 
 @dataclass
 class ModelCapabilities:
     window: int
-    output_cap: Optional[int] = None
+    output_cap: int | None = None
     source: str = ""
     tokenizer_mode: str = "heuristic"
     note: str = ""
@@ -63,8 +64,7 @@ class ModelCapabilities:
 def _origin(base_url: str) -> str:
     """从 OpenAI 兼容的 base_url 推出服务端根地址。"""
     url = (base_url or "").strip().rstrip("/")
-    if url.endswith("/v1"):
-        url = url[:-3]
+    url = url.removesuffix("/v1")
     return url
 
 
@@ -77,7 +77,7 @@ def _dig(obj: Any, path: str) -> Any:
     return cur
 
 
-def _positive_int(value: Any) -> Optional[int]:
+def _positive_int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -117,7 +117,9 @@ def _fetch_json(url: str, headers: dict, timeout: float, payload=None) -> Any:
     all_headers = dict(headers)
     if data is not None:
         all_headers["Content-Type"] = "application/json"
-    request = Request(url, data=data, headers=all_headers, method="POST" if data else "GET")
+    request = Request(
+        url, data=data, headers=all_headers, method="POST" if data else "GET"
+    )
     with urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8", errors="replace"))
 
@@ -181,15 +183,19 @@ def probe(
                 errors=errors,
             )
         errors.append("/v1/models: 未找到上下文字段")
-    except Exception as exc:
-        errors.append(f"/v1/models: {_error_text(exc)}")
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"/v1/models: {_error_text(e)}")
 
     # 2. 服务端原生属性：llama.cpp /props、Strata /props
     try:
         payload = fetcher(f"{origin}/props", headers, PROBE_TIMEOUT)
         window, path = _first_positive(payload, PROPS_WINDOW_PATHS)
         if window is not None:
-            mode = "llama_cpp" if path == "default_generation_settings.n_ctx" else "heuristic"
+            mode = (
+                "llama_cpp"
+                if path == "default_generation_settings.n_ctx"
+                else "heuristic"
+            )
             result = ModelCapabilities(
                 window=window,
                 source=f"/props → {path}",
@@ -204,19 +210,23 @@ def probe(
                     slot_obj = slots_payload
                     if isinstance(slots_payload, dict):
                         slot_list = slots_payload.get("slots")
-                        slot_obj = slot_list[0] if isinstance(slot_list, list) and slot_list else slots_payload
+                        slot_obj = (
+                            slot_list[0]
+                            if isinstance(slot_list, list) and slot_list
+                            else slots_payload
+                        )
                     elif isinstance(slots_payload, list) and slots_payload:
                         slot_obj = slots_payload[0]
                     slot_window, _ = _first_positive(slot_obj, ("n_ctx",))
                     if slot_window is not None and slot_window != window:
                         result.window = slot_window
                         result.source = f"/slots → n_ctx（/props 报 {window}，已校正）"
-                except Exception:
+                except Exception:  # noqa: BLE001, S110
                     pass
             return result
         errors.append("/props: 未找到上下文字段")
-    except Exception as exc:
-        errors.append(f"/props: {_error_text(exc)}")
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"/props: {_error_text(e)}")
 
     # 4. slots：llama.cpp / Strata
     try:
@@ -224,7 +234,9 @@ def probe(
         slot_obj = payload
         if isinstance(payload, dict):
             slot_list = payload.get("slots")
-            slot_obj = slot_list[0] if isinstance(slot_list, list) and slot_list else payload
+            slot_obj = (
+                slot_list[0] if isinstance(slot_list, list) and slot_list else payload
+            )
         elif isinstance(payload, list) and payload:
             slot_obj = payload[0]
         window, path = _first_positive(slot_obj, ("n_ctx",))
@@ -236,8 +248,8 @@ def probe(
                 errors=errors,
             )
         errors.append("/slots: 未找到 n_ctx")
-    except Exception as exc:
-        errors.append(f"/slots: {_error_text(exc)}")
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"/slots: {_error_text(e)}")
 
     # 5. Ollama 原生 /api/show：模型元数据里的 context_length
     try:
@@ -254,7 +266,9 @@ def probe(
             if isinstance(architecture, str) and architecture:
                 candidates.append(f"{architecture}.context_length")
             candidates.extend(
-                key for key in info if isinstance(key, str) and key.endswith(".context_length")
+                key
+                for key in info
+                if isinstance(key, str) and key.endswith(".context_length")
             )
             # model_info 的键是扁平的 "架构.context_length"，不能按点号拆成嵌套路径
             window, path = None, None
@@ -270,8 +284,8 @@ def probe(
                     errors=errors,
                 )
         errors.append("/api/show: 未找到 context_length")
-    except Exception as exc:
-        errors.append(f"/api/show: {_error_text(exc)}")
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"/api/show: {_error_text(e)}")
 
     return ModelCapabilities(
         window=settings.llm_context_window,
@@ -280,7 +294,7 @@ def probe(
     )
 
 
-_capabilities: Optional[ModelCapabilities] = None
+_capabilities: ModelCapabilities | None = None
 
 
 def initialize() -> ModelCapabilities:
@@ -297,7 +311,6 @@ def initialize() -> ModelCapabilities:
 
 def current() -> ModelCapabilities:
     """读取启动时探测结果；未初始化时兜底探测一次。"""
-    global _capabilities
     if _capabilities is None:
         return initialize()
     return _capabilities
