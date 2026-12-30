@@ -16,6 +16,7 @@ from utils.charstrings import display_width, truncate_by_width_approx
 from utils.logger import logger
 from utils.model_capabilities import initialize as init_model_capabilities
 from utils.settings import settings, version_num
+from utils.web_auth import login_redirect
 
 log = logger.log
 
@@ -41,11 +42,6 @@ def get_speed_str(total_ms: float) -> str:
     else:
         speed_str = "🐢"
     return speed_str
-
-
-def auth_guard():
-    if not app.storage.user.get("authenticated", False):
-        ui.navigate.to("/login")
 
 
 def logout():
@@ -135,7 +131,10 @@ def auto_scroll_chat(client):
 
 @ui.page("/")
 def main():
-    auth_guard()
+    # 必须返回 Response 才会阻止页面构建；ui.navigate.to 不会中断页面函数
+    redirect = login_redirect(app.storage.user)
+    if redirect is not None:
+        return redirect
     chat_history = app.storage.user.setdefault("chat_history", [])
 
     def clear_chat():
