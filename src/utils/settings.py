@@ -3,7 +3,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-version_num = "1.1.0"
+version_num = "1.1.1"
 
 
 class Settings:
