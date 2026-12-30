@@ -40,6 +40,9 @@ class _FakeResponse:
         self.request = _FakeRequest()
         self.headers = {}
         self.text = "{}"
+        # 新版 OpenAI SDK（如 CI 上的 3.x）会对 response 做脱敏检查，需要这两个属性
+        self.history = []
+        self.next_request = None
 
 
 def _request():
