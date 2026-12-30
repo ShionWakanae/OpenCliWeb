@@ -43,6 +43,14 @@ def _has_unsafe_cmd_metachar(cmdline: str) -> bool:
     return False
 
 
+def _first_token(cmdline: str) -> str:
+    """取命令行的第一个 token（仅用于站点名校验，不做完整解析）。"""
+    parts = (cmdline or "").strip().split(None, 1)
+    if not parts:
+        return ""
+    return parts[0].strip("\"'")
+
+
 @dataclass
 class CommandResult:
     success: bool
@@ -604,6 +612,17 @@ class OpenCLITool:
                 "cmd /c ",
             ):
                 full_cmd = full_cmd.removeprefix(p)
+
+            # 只允许执行站点列表内的网站命令；否则 opencli 的其它子命令
+            # （browser eval / upload、profile use、daemon stop、adapter ...）
+            # 也能通过 cmd_exec 执行，与「只能操作 site list 中的网站」的边界不符。
+            site = _first_token(full_cmd)
+            if site not in self._sites:
+                log(f"[cmd_exec] 已拒绝非站点命令: {full_cmd!r}")
+                return (
+                    f"error: 只能执行站点列表中的网站命令，已拒绝 `{site or full_cmd}`。"
+                    "请从 [site list] 中选择网站，并先用 site_help(site) 确认命令。"
+                )
 
             r = self._execute_opencli_command(
                 full_cmd, format_output="yaml", result_trim=result_trim
