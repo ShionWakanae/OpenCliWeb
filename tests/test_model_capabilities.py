@@ -169,16 +169,19 @@ class ModelCapabilitiesTests(unittest.TestCase):
             svc.model_capabilities, "current", return_value=caps
         ), patch.object(svc, "log") as mock_log, patch.object(
             svc, "create_agent", side_effect=StopAgent
-        ):
+        ), patch("builtins.print"):
             async def consume():
-                async for _ in svc.service.stream_answer("q"):
-                    pass
+                return [event async for event in svc.service.stream_answer("q")]
 
-            with self.assertRaises(StopAgent):
-                asyncio.run(consume())
-        message = mock_log.call_args.args[0]
-        self.assertIn("[Service] LLM:", message)
-        self.assertIn("ctx 9500 (configured)", message)
+            events = asyncio.run(consume())
+        logs = [str(call.args[0]) for call in mock_log.call_args_list]
+        self.assertTrue(
+            any("[Service] LLM:" in m and "ctx 9500 (configured)" in m for m in logs)
+        )
+        # create_agent 失败也转为友好事件流收尾，不再向上抛异常
+        self.assertEqual(
+            events[-1], {"type": "status", "got_answer": False, "source": "error"}
+        )
 
     def test_current_probes_once_per_process(self):
         caps = ModelCapabilities(window=16384, source="/props → n_ctx")

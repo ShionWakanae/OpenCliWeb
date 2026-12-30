@@ -1,3 +1,4 @@
+import asyncio
 import datetime
 import html
 import json
@@ -16,6 +17,7 @@ from utils.charstrings import display_width, truncate_by_width_approx
 from utils.logger import logger
 from utils.model_capabilities import initialize as init_model_capabilities
 from utils.settings import settings, version_num
+from utils.web_auth import login_redirect
 
 log = logger.log
 
@@ -41,11 +43,6 @@ def get_speed_str(total_ms: float) -> str:
     else:
         speed_str = "🐢"
     return speed_str
-
-
-def auth_guard():
-    if not app.storage.user.get("authenticated", False):
-        ui.navigate.to("/login")
 
 
 def logout():
@@ -135,7 +132,10 @@ def auto_scroll_chat(client):
 
 @ui.page("/")
 def main():
-    auth_guard()
+    # 必须返回 Response 才会阻止页面构建；ui.navigate.to 不会中断页面函数
+    redirect = login_redirect(app.storage.user)
+    if redirect is not None:
+        return redirect
     chat_history = app.storage.user.setdefault("chat_history", [])
 
     def clear_chat():
@@ -178,6 +178,7 @@ def main():
         dialog.open()
 
     message_id = 0
+    is_streaming = False
     # page
     ui.add_head_html("""
         <script>
@@ -335,10 +336,12 @@ def main():
                         "查询国旗法的信息",
                     ]
 
+                    quick_buttons = []
                     for q in quick_questions:
-                        ui.button(q, on_click=lambda msg=q: send_message(msg)).props(
-                            "flat dense size=sm"
-                        )
+                        quick_button = ui.button(
+                            q, on_click=lambda msg=q: send_message(msg)
+                        ).props("flat dense size=sm")
+                        quick_buttons.append(quick_button)
                     switch_Think = ui.switch("推理")
                     switch_Think.set_value(False)
             # =========================
@@ -653,6 +656,9 @@ def main():
                 assistant_message = None
                 assistant_message_content = ""
                 trace_message_content = ""
+                nonlocal is_streaming
+                if is_streaming:
+                    return
                 try:
                     if client is None:
                         client = context.client
@@ -663,9 +669,12 @@ def main():
                     if not message:
                         return
 
+                    is_streaming = True
                     input_box.value = ""
                     send_button.disable()
                     send_button.props("loading")
+                    for quick_button in quick_buttons:
+                        quick_button.disable()
                     clear_menu_item.disable()
                     clear_menu_item.style("filter: grayscale(1);")
                     clear_badge.set_text(f"{len(chat_scroll.default_slot.children)}")
@@ -743,6 +752,9 @@ def main():
 
                     first_token = False
                     first_reasoning = False
+                    # 首次（或上次自检失败后重试）初始化含 doctor 自检，放进线程执行，
+                    # 避免同步阻塞 NiceGUI 事件循环把整个页面卡住
+                    await asyncio.to_thread(service.ensure)
                     async for event in service.stream_answer(
                         message, think=switch_Think.value
                     ):
@@ -963,8 +975,8 @@ def main():
                     )
                     print()
 
-                    # fallback
-                    if not got_answer:
+                    # fallback：错误提示（📛 开头）已经给出可读原因时，不再追加通用的道歉语
+                    if not got_answer and "📛" not in assistant_message_content:
                         assistant_message_content += (
                             "\n对不起，我不知道哪里出了问题，无法完成你的要求……"
                         )
@@ -1027,6 +1039,9 @@ def main():
                         auto_scroll_chat(client)
                     send_button.enable()
                     send_button.props(remove="loading")
+                    for quick_button in quick_buttons:
+                        quick_button.enable()
+                    is_streaming = False
                     clear_menu_item.enable()
                     clear_menu_item.style("filter: none;")
                     clear_badge.set_text(f"{len(chat_scroll.default_slot.children)}")

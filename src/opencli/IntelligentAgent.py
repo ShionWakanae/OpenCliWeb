@@ -29,6 +29,21 @@ from utils.settings import settings
 log = logger.log
 
 
+def model_display_name(chunk_model, fallback_model) -> str:
+    """从流式 chunk 的 model 字段得到展示用模型名。
+
+    部分 OpenAI 兼容端点在上报 usage 的最后一个 chunk 里不带 model
+    （或为 None），此时回退到请求时配置的模型名，避免 basename(None) 崩溃。
+    """
+    raw = (
+        chunk_model
+        if isinstance(chunk_model, str) and chunk_model.strip()
+        else fallback_model
+    )
+    name = os.path.basename(str(raw or "").replace("\\", "/"))
+    return name.replace(".gguf", "")
+
+
 class IntelligentCLIAgent:
     def __init__(
         self,
@@ -253,7 +268,7 @@ class IntelligentCLIAgent:
                         yield {
                             "type": "usage",
                             "usage": chunk.usage.model_dump(),
-                            "model": os.path.basename(chunk.model).replace(".gguf", ""),
+                            "model": model_display_name(chunk.model, self.model),
                         }
                         continue
 

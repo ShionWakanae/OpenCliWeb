@@ -2,6 +2,7 @@ import json
 import re
 import shlex
 import subprocess
+import threading
 import traceback
 from collections import defaultdict
 from dataclasses import dataclass
@@ -41,6 +42,14 @@ def _has_unsafe_cmd_metachar(cmdline: str) -> bool:
         ):
             return True
     return False
+
+
+def _first_token(cmdline: str) -> str:
+    """取命令行的第一个 token（仅用于站点名校验，不做完整解析）。"""
+    parts = (cmdline or "").strip().split(None, 1)
+    if not parts:
+        return ""
+    return parts[0].strip("\"'")
 
 
 @dataclass
@@ -191,7 +200,96 @@ def reduce_site_help_field(data):
     return remove_fields(data, fields)
 
 
+def execute_any_command(command, timeout=90, verbose=False):
+    """执行任意命令（cmd /c ...），只做执行与错误解析，不依赖 OpenCLITool 实例。
+
+    用于 node / opencli 可用性探测（此时 OpenCLITool 还没构造，不能先跑
+    `opencli --help` 抓站点列表）。
+    """
+    args = command if isinstance(command, (list, tuple)) else shlex.split(command)
+    cmd = [
+        "cmd",
+        "/c",
+        *args,
+    ]
+    # 与 _execute_opencli_command 保持一致：参数里带空格/特殊字符时也要可读
+    full_cmd = subprocess.list2cmdline(cmd)
+    if _has_unsafe_cmd_metachar(full_cmd):
+        return CommandResult(
+            success=False,
+            command=full_cmd,
+            error="命令包含未转义的特殊字符（& | < > ^ % 等），已拒绝执行。",
+        )
+
+    try:
+        if verbose:
+            print("[npm]", cmd)
+
+        result = subprocess.run(
+            cmd,
+            shell=False,
+            capture_output=True,
+            timeout=timeout,
+            encoding="utf-8",
+            text=True,
+            check=False,
+        )
+
+        # opencli 2.x：失败信封(JSON)打在 stdout 上，stderr 恒为空，
+        # 所以成败必须先看 JSON 信封结构，再看退出码。
+        envelope_ok, _, envelope_error = parse_envelope(result.stdout)
+        failed = envelope_ok is False or result.returncode != 0
+
+        if failed:
+            error, error_code, error_hint = describe_error(
+                envelope_error,
+                stdout=result.stdout,
+                stderr=result.stderr,
+                returncode=result.returncode,
+            )
+            return CommandResult(
+                success=False,
+                command=full_cmd,
+                stdout=result.stdout,
+                stderr=result.stderr,
+                error=error,
+                error_code=error_code,
+                error_hint=error_hint,
+            )
+
+        data = None
+        return CommandResult(
+            success=True,
+            command=full_cmd,
+            stdout=result.stdout,
+            stderr=result.stderr,
+            data=data,
+        )
+
+    except subprocess.TimeoutExpired:
+        return CommandResult(
+            success=False,
+            error=f"命令执行超时({timeout}s)",
+        )
+
+    except Exception as e:  # noqa: BLE001
+        if verbose:
+            print(traceback.format_exc())
+
+        return CommandResult(
+            success=False,
+            error=str(e),
+        )
+
+
 class OpenCLITool:
+    # 站点目录（站点列表 / 描述缓存 / prompt）与单次对话无关，进程内只构建一次：
+    # 否则 WebUI 每问一个问题都要重跑一次 `opencli --help` 子进程（约 1–2 秒，
+    # 还会在事件循环里同步阻塞）。构建失败不写缓存，下次构造会重试。
+    # 注意：opencli 升级导致站点增减时，需要重启进程才会刷新。
+    _catalog: tuple[list, dict, str] | None = None
+    _catalog_lock = threading.Lock()
+
     def __init__(self, profile=None, verbose=False, timeout=90, on_execute=None):
         self.profile = profile
         self.verbose = verbose
@@ -211,95 +309,32 @@ class OpenCLITool:
         self._schemas = {}
         self._site_agent = SiteAgent()
         self._register_all_tools()
-        self._sites = self._sites_list()
-        self._sites_metadata = self._load_sites_metadata()
+        self._sites, self._sites_metadata, self.prompt = self._load_catalog()
 
-        self.prompt = ""
-        for site in self._sites:
-            desc = self._sites_metadata.get(site, {}).get("desc", "")
-            self.prompt += f"- {site}"
-            if desc:
-                self.prompt += f" ({desc})"
-            self.prompt += "\n"
+    def _load_catalog(self):
+        """返回 (sites, sites_metadata, prompt)，首次构建后进程内复用。"""
+        cls = type(self)
+        with cls._catalog_lock:
+            if cls._catalog is None:
+                sites = self._sites_list()
+                metadata = self._load_sites_metadata(sites)
+                prompt = ""
+                for site in sites:
+                    desc = metadata.get(site, {}).get("desc", "")
+                    prompt += f"- {site}"
+                    if desc:
+                        prompt += f" ({desc})"
+                    prompt += "\n"
+                cls._catalog = (sites, metadata, prompt)
+            return cls._catalog
 
     def _execute_any_command(
         self,
         command,
     ):
-        args = command if isinstance(command, (list, tuple)) else shlex.split(command)
-        cmd = [
-            "cmd",
-            "/c",
-            *args,
-        ]
-        # 与 _execute_opencli_command 保持一致：参数里带空格/特殊字符时也要可读
-        full_cmd = subprocess.list2cmdline(cmd)
-        if _has_unsafe_cmd_metachar(full_cmd):
-            return CommandResult(
-                success=False,
-                command=full_cmd,
-                error="命令包含未转义的特殊字符（& | < > ^ % 等），已拒绝执行。",
-            )
-
-        try:
-            if self.verbose:
-                print("[npm]", cmd)
-
-            result = subprocess.run(
-                cmd,
-                shell=False,
-                capture_output=True,
-                timeout=self.timeout,
-                encoding="utf-8",
-                text=True,
-                check=False,
-            )
-
-            # opencli 2.x：失败信封(JSON)打在 stdout 上，stderr 恒为空，
-            # 所以成败必须先看 JSON 信封结构，再看退出码。
-            envelope_ok, _, envelope_error = parse_envelope(result.stdout)
-            failed = envelope_ok is False or result.returncode != 0
-
-            if failed:
-                error, error_code, error_hint = describe_error(
-                    envelope_error,
-                    stdout=result.stdout,
-                    stderr=result.stderr,
-                    returncode=result.returncode,
-                )
-                return CommandResult(
-                    success=False,
-                    command=full_cmd,
-                    stdout=result.stdout,
-                    stderr=result.stderr,
-                    error=error,
-                    error_code=error_code,
-                    error_hint=error_hint,
-                )
-
-            data = None
-            return CommandResult(
-                success=True,
-                command=full_cmd,
-                stdout=result.stdout,
-                stderr=result.stderr,
-                data=data,
-            )
-
-        except subprocess.TimeoutExpired:
-            return CommandResult(
-                success=False,
-                error=f"命令执行超时({self.timeout}s)",
-            )
-
-        except Exception as e:  # noqa: BLE001
-            if self.verbose:
-                print(traceback.format_exc())
-
-            return CommandResult(
-                success=False,
-                error=str(e),
-            )
+        return execute_any_command(
+            command, timeout=self.timeout, verbose=self.verbose
+        )
 
     def _execute_opencli_command(
         self,
@@ -478,7 +513,9 @@ class OpenCLITool:
         return result
 
     # maintain sites metadata
-    def _load_sites_metadata(self):
+    def _load_sites_metadata(self, sites=None):
+        if sites is None:
+            sites = getattr(self, "_sites", [])
         cache_file = PROJECT_ROOT / "data/sites_metadata.json"
         # 创建目录
         cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -496,7 +533,7 @@ class OpenCLITool:
         active_sites = set()
 
         # 检查所有当前支持的 site
-        for site in self._sites:
+        for site in sites:
             active_sites.add(site)
             # cache命中
             if site in cache and cache[site].get("desc") != "":
@@ -604,6 +641,17 @@ class OpenCLITool:
                 "cmd /c ",
             ):
                 full_cmd = full_cmd.removeprefix(p)
+
+            # 只允许执行站点列表内的网站命令；否则 opencli 的其它子命令
+            # （browser eval / upload、profile use、daemon stop、adapter ...）
+            # 也能通过 cmd_exec 执行，与「只能操作 site list 中的网站」的边界不符。
+            site = _first_token(full_cmd)
+            if site not in self._sites:
+                log(f"[cmd_exec] 已拒绝非站点命令: {full_cmd!r}")
+                return (
+                    f"error: 只能执行站点列表中的网站命令，已拒绝 `{site or full_cmd}`。"
+                    "请从 [site list] 中选择网站，并先用 site_help(site) 确认命令。"
+                )
 
             r = self._execute_opencli_command(
                 full_cmd, format_output="yaml", result_trim=result_trim

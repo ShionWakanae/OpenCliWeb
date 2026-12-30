@@ -1,10 +1,20 @@
+import threading
 import time
 import traceback
 
-from openai import AsyncOpenAI
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+    AuthenticationError,
+    NotFoundError,
+    PermissionDeniedError,
+    RateLimitError,
+)
 
 from opencli.IntelligentAgent import IntelligentCLIAgent
-from opencli.OpenCLITool import OpenCLITool
+from opencli.OpenCLITool import OpenCLITool, execute_any_command
 from utils import model_capabilities
 from utils.browser_control import is_browser_running, launch_edge_minimized
 from utils.logger import logger
@@ -44,6 +54,29 @@ def get_error_message(e: Exception) -> str:
     return f"{e.__class__.__module__}.{e.__class__.__name__}"
 
 
+def friendly_llm_error(e: Exception) -> str:
+    """把异常翻译成给用户看的中文提示；原始错误信息只写日志。
+
+    只对可以确定原因的异常做具体提示，其余给通用的可重试提示，
+    避免给用户一个错误的归因。
+    """
+    if isinstance(e, APITimeoutError):
+        return "LLM 服务响应超时，请稍后重试；如持续超时，请检查模型服务状态。"
+    if isinstance(e, APIConnectionError):
+        return "无法连接 LLM 服务，请确认模型服务已启动，并检查 LLM_API_BASE 配置。"
+    if isinstance(e, AuthenticationError):
+        return "LLM 服务鉴权失败，请检查 LLM_API_KEY 配置后重试。"
+    if isinstance(e, PermissionDeniedError):
+        return "LLM 服务拒绝了本次访问（权限不足），请检查 API Key 权限。"
+    if isinstance(e, NotFoundError):
+        return "LLM 服务未找到对应的模型或接口，请检查 LLM_MODEL / LLM_API_BASE 配置。"
+    if isinstance(e, RateLimitError):
+        return "LLM 服务当前限流或额度不足，请稍后重试。"
+    if isinstance(e, APIStatusError):
+        return f"LLM 服务返回错误（HTTP {e.status_code}），详情请查看服务端控制台日志。"
+    return "本次查询执行失败，请稍后重试；如持续失败，请查看服务端控制台日志。"
+
+
 def create_agent(
     base_url="https://api.openai.com/v1",
     api_key="",
@@ -76,19 +109,22 @@ class OpenCLIService:
         # 构造期抛异常会在 `service.stream_answer` 属性访问阶段就冒泡成 traceback，
         # 那时 stream_answer 内部的 try 还没生效，CLI / WebUI 都拦不住。
         self.fatal_error = None
-        self._cli_tool = OpenCLITool()
+        self._cli_tool = None
 
+        # 先检查基础依赖，再构造 OpenCLITool（构造时内部就会跑 opencli --help
+        # 抓站点列表）。顺序反过来时，没装 node/opencli 会被外层兜底成
+        # “获取网站列表失败”，给用户的提示就不准确了。
         # check node.js version
-        r = self._cli_tool._execute_any_command("node --version")
+        r = execute_any_command("node --version")
         if not r.success:
             log(r.error, False)
-            log("[Service] node.js check failed, please install node.js >= 20", False)
-            self.fatal_error = "未检测到 Node.js（需 >= 20），请先安装后重试。"
+            log("[Service] node.js check failed, please install node.js >= 21", False)
+            self.fatal_error = "未检测到 Node.js（需 >= 21），请先安装后重试。"
             return
         log(f"[Service] node.js version: {clean_version(r.stdout)}")
 
         # 只检查 opencli 是否可用，版本统一在 doctor 结果里打印一次
-        r = self._cli_tool._execute_opencli_command("--version")
+        r = execute_any_command(["opencli", "--version"])
         if not r.success:
             log(r.error, False)
             log(
@@ -97,6 +133,19 @@ class OpenCLIService:
             )
             self.fatal_error = (
                 "未安装 opencli，请先执行 npm install -g @jackwener/opencli 后重试。"
+            )
+            return
+
+        try:
+            self._cli_tool = OpenCLITool()
+        except Exception as e:  # noqa: BLE001
+            # 真实错误写日志；对话里给准确、可操作的提示
+            print(traceback.format_exc())
+            detail = get_error_message(e)
+            log(f"[Service] failed to load opencli site list: {detail}", False)
+            self.fatal_error = (
+                "无法从 opencli 获取站点列表，请确认 opencli 安装完整"
+                "（可手动执行 opencli --help 验证）后重试。"
             )
             return
 
@@ -393,14 +442,6 @@ class OpenCLIService:
             f"ctx {caps.window} ({caps.context_tag()})",
             False,
         )
-        agent = create_agent(
-            base_url=settings.llm_api_base,
-            api_key=settings.llm_api_key,
-            model=settings.llm_model,
-            think=think,
-            verbose=verbose,
-            # on_execute=on_execute,
-        )
 
         total_start = time.perf_counter()
         first_token = False
@@ -416,6 +457,14 @@ class OpenCLIService:
         }
         debug_events = None
         try:
+            agent = create_agent(
+                base_url=settings.llm_api_base,
+                api_key=settings.llm_api_key,
+                model=settings.llm_model,
+                think=think,
+                verbose=verbose,
+                # on_execute=on_execute,
+            )
             async for event in agent.astream(question):
                 if event["type"] == "token":
                     if event["text"]:
@@ -464,18 +513,20 @@ class OpenCLIService:
             }
 
         except Exception as e:  # noqa: BLE001
-            print(traceback.format_exc())
+            # 真正的异常信息只写日志/控制台；对话里给用户可读、归因准确的提示
             error_message = get_error_message(e)
+            print(traceback.format_exc())
+            log(f"[Service] stream_answer failed: {error_message}", False)
             yield {
                 "type": "trace",
                 "stage": "异常",
-                "message": f"003 :: {error_message}",
+                "message": "本次查询执行失败，详情已写入服务端日志",
                 "timing": 0,
             }
 
             yield {
                 "type": "token",
-                "text": f"📛错误：{error_message}\n",
+                "text": f"📛 {friendly_llm_error(e)}\n",
             }
             yield {
                 "type": "status",
@@ -485,25 +536,47 @@ class OpenCLIService:
 
 
 class _LazyService:
-    """首次访问时才创建真实服务，避免 import 模块就执行 doctor 校验 / 退出进程。"""
+    """首次访问时才创建真实服务，避免 import 模块就执行 doctor 校验 / 退出进程。
+
+    初始化失败（fatal_error 非空）不是终态：环境修好后（例如打开浏览器、
+    装上 opencli）再次 ensure() 会重新初始化并重新自检，不需要重启进程。
+    """
 
     _instance = None
+    _lock = threading.Lock()
 
-    def _ensure(self):
-        if _LazyService._instance is None:
-            try:
-                _LazyService._instance = OpenCLIService()
-            except Exception as e:  # noqa: BLE001
-                # 兜底：即使构造阶段出现意外错误，也转成事件流收尾而非 traceback
-                fallback = OpenCLIService.__new__(OpenCLIService)
-                fallback.fatal_error = (
-                    f"服务初始化失败：{get_error_message(e)}。请按上方提示处理后重试。"
-                )
-                _LazyService._instance = fallback
-        return _LazyService._instance
+    @staticmethod
+    def _build():
+        try:
+            return OpenCLIService()
+        except Exception as e:  # noqa: BLE001
+            # 兜底：即使构造阶段出现意外错误，也转成事件流收尾而非 traceback
+            fallback = OpenCLIService.__new__(OpenCLIService)
+            fallback.fatal_error = (
+                f"服务初始化失败：{get_error_message(e)}。请按上方提示处理后重试。"
+            )
+            return fallback
+
+    def ensure(self):
+        """返回可用服务；上次初始化失败（fatal_error）时重新初始化。
+
+        doctor 自检可能耗时较长（含重试等待），WebUI 侧应放进线程调用，
+        避免阻塞事件循环。
+        """
+        with _LazyService._lock:
+            inst = _LazyService._instance
+            if inst is not None and not getattr(inst, "fatal_error", None):
+                return inst
+            _LazyService._instance = self._build()
+            return _LazyService._instance
 
     def __getattr__(self, name):
-        return getattr(self._ensure(), name)
+        # 普通属性访问只读取当前实例（没有就初始化一次），不主动重试：
+        # 重试由 ensure() 负责，调用方可以把耗时初始化放到线程里。
+        inst = _LazyService._instance
+        if inst is None:
+            inst = self.ensure()
+        return getattr(inst, name)
 
 
 service = _LazyService()
