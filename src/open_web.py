@@ -966,8 +966,8 @@ def main():
                     )
                     print()
 
-                    # fallback
-                    if not got_answer:
+                    # fallback：错误提示（📛 开头）已经给出可读原因时，不再追加通用的道歉语
+                    if not got_answer and "📛" not in assistant_message_content:
                         assistant_message_content += (
                             "\n对不起，我不知道哪里出了问题，无法完成你的要求……"
                         )

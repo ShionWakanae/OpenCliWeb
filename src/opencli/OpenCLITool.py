@@ -200,6 +200,88 @@ def reduce_site_help_field(data):
     return remove_fields(data, fields)
 
 
+def execute_any_command(command, timeout=90, verbose=False):
+    """执行任意命令（cmd /c ...），只做执行与错误解析，不依赖 OpenCLITool 实例。
+
+    用于 node / opencli 可用性探测（此时 OpenCLITool 还没构造，不能先跑
+    `opencli --help` 抓站点列表）。
+    """
+    args = command if isinstance(command, (list, tuple)) else shlex.split(command)
+    cmd = [
+        "cmd",
+        "/c",
+        *args,
+    ]
+    # 与 _execute_opencli_command 保持一致：参数里带空格/特殊字符时也要可读
+    full_cmd = subprocess.list2cmdline(cmd)
+    if _has_unsafe_cmd_metachar(full_cmd):
+        return CommandResult(
+            success=False,
+            command=full_cmd,
+            error="命令包含未转义的特殊字符（& | < > ^ % 等），已拒绝执行。",
+        )
+
+    try:
+        if verbose:
+            print("[npm]", cmd)
+
+        result = subprocess.run(
+            cmd,
+            shell=False,
+            capture_output=True,
+            timeout=timeout,
+            encoding="utf-8",
+            text=True,
+            check=False,
+        )
+
+        # opencli 2.x：失败信封(JSON)打在 stdout 上，stderr 恒为空，
+        # 所以成败必须先看 JSON 信封结构，再看退出码。
+        envelope_ok, _, envelope_error = parse_envelope(result.stdout)
+        failed = envelope_ok is False or result.returncode != 0
+
+        if failed:
+            error, error_code, error_hint = describe_error(
+                envelope_error,
+                stdout=result.stdout,
+                stderr=result.stderr,
+                returncode=result.returncode,
+            )
+            return CommandResult(
+                success=False,
+                command=full_cmd,
+                stdout=result.stdout,
+                stderr=result.stderr,
+                error=error,
+                error_code=error_code,
+                error_hint=error_hint,
+            )
+
+        data = None
+        return CommandResult(
+            success=True,
+            command=full_cmd,
+            stdout=result.stdout,
+            stderr=result.stderr,
+            data=data,
+        )
+
+    except subprocess.TimeoutExpired:
+        return CommandResult(
+            success=False,
+            error=f"命令执行超时({timeout}s)",
+        )
+
+    except Exception as e:  # noqa: BLE001
+        if verbose:
+            print(traceback.format_exc())
+
+        return CommandResult(
+            success=False,
+            error=str(e),
+        )
+
+
 class OpenCLITool:
     # 站点目录（站点列表 / 描述缓存 / prompt）与单次对话无关，进程内只构建一次：
     # 否则 WebUI 每问一个问题都要重跑一次 `opencli --help` 子进程（约 1–2 秒，
@@ -250,80 +332,9 @@ class OpenCLITool:
         self,
         command,
     ):
-        args = command if isinstance(command, (list, tuple)) else shlex.split(command)
-        cmd = [
-            "cmd",
-            "/c",
-            *args,
-        ]
-        # 与 _execute_opencli_command 保持一致：参数里带空格/特殊字符时也要可读
-        full_cmd = subprocess.list2cmdline(cmd)
-        if _has_unsafe_cmd_metachar(full_cmd):
-            return CommandResult(
-                success=False,
-                command=full_cmd,
-                error="命令包含未转义的特殊字符（& | < > ^ % 等），已拒绝执行。",
-            )
-
-        try:
-            if self.verbose:
-                print("[npm]", cmd)
-
-            result = subprocess.run(
-                cmd,
-                shell=False,
-                capture_output=True,
-                timeout=self.timeout,
-                encoding="utf-8",
-                text=True,
-                check=False,
-            )
-
-            # opencli 2.x：失败信封(JSON)打在 stdout 上，stderr 恒为空，
-            # 所以成败必须先看 JSON 信封结构，再看退出码。
-            envelope_ok, _, envelope_error = parse_envelope(result.stdout)
-            failed = envelope_ok is False or result.returncode != 0
-
-            if failed:
-                error, error_code, error_hint = describe_error(
-                    envelope_error,
-                    stdout=result.stdout,
-                    stderr=result.stderr,
-                    returncode=result.returncode,
-                )
-                return CommandResult(
-                    success=False,
-                    command=full_cmd,
-                    stdout=result.stdout,
-                    stderr=result.stderr,
-                    error=error,
-                    error_code=error_code,
-                    error_hint=error_hint,
-                )
-
-            data = None
-            return CommandResult(
-                success=True,
-                command=full_cmd,
-                stdout=result.stdout,
-                stderr=result.stderr,
-                data=data,
-            )
-
-        except subprocess.TimeoutExpired:
-            return CommandResult(
-                success=False,
-                error=f"命令执行超时({self.timeout}s)",
-            )
-
-        except Exception as e:  # noqa: BLE001
-            if self.verbose:
-                print(traceback.format_exc())
-
-            return CommandResult(
-                success=False,
-                error=str(e),
-            )
+        return execute_any_command(
+            command, timeout=self.timeout, verbose=self.verbose
+        )
 
     def _execute_opencli_command(
         self,
