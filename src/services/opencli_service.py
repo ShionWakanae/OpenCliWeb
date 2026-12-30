@@ -1,3 +1,4 @@
+import threading
 import time
 import traceback
 
@@ -485,25 +486,47 @@ class OpenCLIService:
 
 
 class _LazyService:
-    """首次访问时才创建真实服务，避免 import 模块就执行 doctor 校验 / 退出进程。"""
+    """首次访问时才创建真实服务，避免 import 模块就执行 doctor 校验 / 退出进程。
+
+    初始化失败（fatal_error 非空）不是终态：环境修好后（例如打开浏览器、
+    装上 opencli）再次 ensure() 会重新初始化并重新自检，不需要重启进程。
+    """
 
     _instance = None
+    _lock = threading.Lock()
 
-    def _ensure(self):
-        if _LazyService._instance is None:
-            try:
-                _LazyService._instance = OpenCLIService()
-            except Exception as e:  # noqa: BLE001
-                # 兜底：即使构造阶段出现意外错误，也转成事件流收尾而非 traceback
-                fallback = OpenCLIService.__new__(OpenCLIService)
-                fallback.fatal_error = (
-                    f"服务初始化失败：{get_error_message(e)}。请按上方提示处理后重试。"
-                )
-                _LazyService._instance = fallback
-        return _LazyService._instance
+    @staticmethod
+    def _build():
+        try:
+            return OpenCLIService()
+        except Exception as e:  # noqa: BLE001
+            # 兜底：即使构造阶段出现意外错误，也转成事件流收尾而非 traceback
+            fallback = OpenCLIService.__new__(OpenCLIService)
+            fallback.fatal_error = (
+                f"服务初始化失败：{get_error_message(e)}。请按上方提示处理后重试。"
+            )
+            return fallback
+
+    def ensure(self):
+        """返回可用服务；上次初始化失败（fatal_error）时重新初始化。
+
+        doctor 自检可能耗时较长（含重试等待），WebUI 侧应放进线程调用，
+        避免阻塞事件循环。
+        """
+        with _LazyService._lock:
+            inst = _LazyService._instance
+            if inst is not None and not getattr(inst, "fatal_error", None):
+                return inst
+            _LazyService._instance = self._build()
+            return _LazyService._instance
 
     def __getattr__(self, name):
-        return getattr(self._ensure(), name)
+        # 普通属性访问只读取当前实例（没有就初始化一次），不主动重试：
+        # 重试由 ensure() 负责，调用方可以把耗时初始化放到线程里。
+        inst = _LazyService._instance
+        if inst is None:
+            inst = self.ensure()
+        return getattr(inst, name)
 
 
 service = _LazyService()
