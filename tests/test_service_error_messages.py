@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import httpx
 from openai import (
     APIConnectionError,
     APIStatusError,
@@ -27,13 +26,27 @@ from services.opencli_service import friendly_llm_error
 from utils.model_capabilities import ModelCapabilities
 
 
+class _FakeRequest:
+    method = "POST"
+    url = "http://127.0.0.1:8080/v1/chat/completions"
+
+
+class _FakeResponse:
+    """最小 response 替身：OpenAI 异常只需要 status_code / request / headers。"""
+
+    def __init__(self, status_code):
+        self.status_code = status_code
+        self.request = _FakeRequest()
+        self.headers = {}
+        self.text = "{}"
+
+
 def _request():
-    return httpx.Request("POST", "http://127.0.0.1:8080/v1/chat/completions")
+    return _FakeRequest()
 
 
 def _status_error(cls, status_code):
-    request = _request()
-    response = httpx.Response(status_code, request=request)
+    response = _FakeResponse(status_code)
     return cls(
         "raw provider detail",
         response=response,
