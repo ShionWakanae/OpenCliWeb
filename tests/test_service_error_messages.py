@@ -29,6 +29,7 @@ from utils.model_capabilities import ModelCapabilities
 class _FakeRequest:
     method = "POST"
     url = "http://127.0.0.1:8080/v1/chat/completions"
+    headers = {}
 
 
 class _FakeResponse:
