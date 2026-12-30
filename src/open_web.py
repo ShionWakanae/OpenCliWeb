@@ -1,3 +1,4 @@
+import asyncio
 import datetime
 import html
 import json
@@ -742,6 +743,9 @@ def main():
 
                     first_token = False
                     first_reasoning = False
+                    # 首次（或上次自检失败后重试）初始化含 doctor 自检，放进线程执行，
+                    # 避免同步阻塞 NiceGUI 事件循环把整个页面卡住
+                    await asyncio.to_thread(service.ensure)
                     async for event in service.stream_answer(
                         message, think=switch_Think.value
                     ):

@@ -2,6 +2,7 @@ import json
 import re
 import shlex
 import subprocess
+import threading
 import traceback
 from collections import defaultdict
 from dataclasses import dataclass
@@ -200,6 +201,13 @@ def reduce_site_help_field(data):
 
 
 class OpenCLITool:
+    # 站点目录（站点列表 / 描述缓存 / prompt）与单次对话无关，进程内只构建一次：
+    # 否则 WebUI 每问一个问题都要重跑一次 `opencli --help` 子进程（约 1–2 秒，
+    # 还会在事件循环里同步阻塞）。构建失败不写缓存，下次构造会重试。
+    # 注意：opencli 升级导致站点增减时，需要重启进程才会刷新。
+    _catalog: tuple[list, dict, str] | None = None
+    _catalog_lock = threading.Lock()
+
     def __init__(self, profile=None, verbose=False, timeout=90, on_execute=None):
         self.profile = profile
         self.verbose = verbose
@@ -219,16 +227,24 @@ class OpenCLITool:
         self._schemas = {}
         self._site_agent = SiteAgent()
         self._register_all_tools()
-        self._sites = self._sites_list()
-        self._sites_metadata = self._load_sites_metadata()
+        self._sites, self._sites_metadata, self.prompt = self._load_catalog()
 
-        self.prompt = ""
-        for site in self._sites:
-            desc = self._sites_metadata.get(site, {}).get("desc", "")
-            self.prompt += f"- {site}"
-            if desc:
-                self.prompt += f" ({desc})"
-            self.prompt += "\n"
+    def _load_catalog(self):
+        """返回 (sites, sites_metadata, prompt)，首次构建后进程内复用。"""
+        cls = type(self)
+        with cls._catalog_lock:
+            if cls._catalog is None:
+                sites = self._sites_list()
+                metadata = self._load_sites_metadata(sites)
+                prompt = ""
+                for site in sites:
+                    desc = metadata.get(site, {}).get("desc", "")
+                    prompt += f"- {site}"
+                    if desc:
+                        prompt += f" ({desc})"
+                    prompt += "\n"
+                cls._catalog = (sites, metadata, prompt)
+            return cls._catalog
 
     def _execute_any_command(
         self,
@@ -486,7 +502,9 @@ class OpenCLITool:
         return result
 
     # maintain sites metadata
-    def _load_sites_metadata(self):
+    def _load_sites_metadata(self, sites=None):
+        if sites is None:
+            sites = getattr(self, "_sites", [])
         cache_file = PROJECT_ROOT / "data/sites_metadata.json"
         # 创建目录
         cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -504,7 +522,7 @@ class OpenCLITool:
         active_sites = set()
 
         # 检查所有当前支持的 site
-        for site in self._sites:
+        for site in sites:
             active_sites.add(site)
             # cache命中
             if site in cache and cache[site].get("desc") != "":
