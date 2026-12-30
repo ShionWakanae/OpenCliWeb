@@ -178,6 +178,7 @@ def main():
         dialog.open()
 
     message_id = 0
+    is_streaming = False
     # page
     ui.add_head_html("""
         <script>
@@ -335,10 +336,12 @@ def main():
                         "查询国旗法的信息",
                     ]
 
+                    quick_buttons = []
                     for q in quick_questions:
-                        ui.button(q, on_click=lambda msg=q: send_message(msg)).props(
-                            "flat dense size=sm"
-                        )
+                        quick_button = ui.button(
+                            q, on_click=lambda msg=q: send_message(msg)
+                        ).props("flat dense size=sm")
+                        quick_buttons.append(quick_button)
                     switch_Think = ui.switch("推理")
                     switch_Think.set_value(False)
             # =========================
@@ -653,6 +656,9 @@ def main():
                 assistant_message = None
                 assistant_message_content = ""
                 trace_message_content = ""
+                nonlocal is_streaming
+                if is_streaming:
+                    return
                 try:
                     if client is None:
                         client = context.client
@@ -663,9 +669,12 @@ def main():
                     if not message:
                         return
 
+                    is_streaming = True
                     input_box.value = ""
                     send_button.disable()
                     send_button.props("loading")
+                    for quick_button in quick_buttons:
+                        quick_button.disable()
                     clear_menu_item.disable()
                     clear_menu_item.style("filter: grayscale(1);")
                     clear_badge.set_text(f"{len(chat_scroll.default_slot.children)}")
@@ -1030,6 +1039,9 @@ def main():
                         auto_scroll_chat(client)
                     send_button.enable()
                     send_button.props(remove="loading")
+                    for quick_button in quick_buttons:
+                        quick_button.enable()
+                    is_streaming = False
                     clear_menu_item.enable()
                     clear_menu_item.style("filter: none;")
                     clear_badge.set_text(f"{len(chat_scroll.default_slot.children)}")
