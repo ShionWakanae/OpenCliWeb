@@ -143,7 +143,7 @@ def probe(
     api_key: str,
     model: str,
     probe_enabled: bool = True,
-    fetcher: Fetcher = None,
+    fetcher: Fetcher | None = None,
 ) -> ModelCapabilities:
     """按优先级探测窗口大小；任何失败都静默降级。fetcher 可注入以便测试。"""
     fetcher = fetcher or _fetch_json
@@ -171,7 +171,7 @@ def probe(
 
     # 1. OpenAI 兼容模型卡：vLLM / Strata / 新版 llama.cpp
     try:
-        payload = fetcher(f"{origin}/v1/models", headers, PROBE_TIMEOUT)
+        payload = fetcher(f"{origin}/v1/models", headers, PROBE_TIMEOUT, None)
         entry = _select_model(payload, model)
         window, path = _first_positive(entry, MODEL_WINDOW_PATHS)
         if window is not None:
@@ -188,7 +188,7 @@ def probe(
 
     # 2. 服务端原生属性：llama.cpp /props、Strata /props
     try:
-        payload = fetcher(f"{origin}/props", headers, PROBE_TIMEOUT)
+        payload = fetcher(f"{origin}/props", headers, PROBE_TIMEOUT, None)
         window, path = _first_positive(payload, PROPS_WINDOW_PATHS)
         if window is not None:
             mode = (
@@ -206,7 +206,9 @@ def probe(
             #    若 /slots 给出不同值，以 /slots 为准。
             if path == "default_generation_settings.n_ctx":
                 try:
-                    slots_payload = fetcher(f"{origin}/slots", headers, PROBE_TIMEOUT)
+                    slots_payload = fetcher(
+                        f"{origin}/slots", headers, PROBE_TIMEOUT, None
+                    )
                     slot_obj = slots_payload
                     if isinstance(slots_payload, dict):
                         slot_list = slots_payload.get("slots")
@@ -230,7 +232,7 @@ def probe(
 
     # 4. slots：llama.cpp / Strata
     try:
-        payload = fetcher(f"{origin}/slots", headers, PROBE_TIMEOUT)
+        payload = fetcher(f"{origin}/slots", headers, PROBE_TIMEOUT, None)
         slot_obj = payload
         if isinstance(payload, dict):
             slot_list = payload.get("slots")

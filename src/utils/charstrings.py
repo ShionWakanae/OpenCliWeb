@@ -1,8 +1,8 @@
-def display_width(s):
+def display_width(s: str) -> int:
     return sum(2 if "\u4e00" <= ch <= "\u9fff" else 1 for ch in s)
 
 
-def truncate_by_width_approx(s, max_width):
+def truncate_by_width_approx(s: str, max_width: int) -> str:
     width = 0
     for i, ch in enumerate(s):
         ch_width = 2 if "\u4e00" <= ch <= "\u9fff" else 1
